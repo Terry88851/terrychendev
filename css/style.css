@@ -84,11 +84,11 @@ main {
   background: linear-gradient(to top, rgba(0, 0, 0, 0.75), transparent);
   pointer-events: none;
   opacity: 0;
-  transition: opacity 1.5s ease 1.6s;
 }
 
 .is-exploded .stage::before {
   opacity: 1;
+  animation: fade-in 1.5s ease 1.6s both;
 }
 
 /* ---------- Scroll hint & skip (intro only) ---------- */
@@ -282,6 +282,7 @@ main {
 @media (prefers-reduced-motion: reduce) {
   .is-exploded .hero__name,
   .is-exploded .nav,
+  .is-exploded .stage::before,
   .scroll-hint,
   .skip {
     animation: none;

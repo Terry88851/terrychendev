@@ -726,6 +726,9 @@ void main(){
     if (!isNaN(dbgCharge)) { prog = progTarget = 1; root.classList.add('is-charging'); }
     if (!isNaN(dbgBoom)) { prog = progTarget = 1; exploded = true; finishIntro(); }
     flow = t0 * pullSpeed(prog, 0) + (isNaN(dbgCharge) ? 0 : 5 * dbgCharge * dbgCharge * dbgCharge);
+    // freeze the CSS animations (name, nav, ...) at the same moment as the canvas
+    const cssAt = (isNaN(dbgBoom) ? t0 : Math.max(0, dbgBoom)) * 1000;
+    requestAnimationFrame(() => document.getAnimations().forEach((a) => { a.pause(); a.currentTime = cssAt; }));
   }
 
   new ResizeObserver(() => { pendingResize = true; }).observe(canvas);
