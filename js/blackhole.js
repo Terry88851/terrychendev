@@ -1,22 +1,29 @@
 /*
- * Front page scene, in three acts (WebGL 2):
+ * Front page scene (WebGL 2). One HDR pipeline for everything:
  *
- *   1. Singularity — a tiny glowing point at the center that keeps pulling in
- *      streaks of light and dust. Scrolling makes it shrink and pull harder.
- *      Drawn directly in the composite pass (cheap, 2D).
- *   2. Explosion   — at the end of the scroll it detonates: flash, shockwave,
- *      debris. The shockwave reveals...
- *   3. Gargantua   — a ray-traced Schwarzschild black hole with a blackbody
- *      accretion disk, relativistic Doppler beaming, HDR bloom and temporal
- *      accumulation. Every pixel follows a light ray backwards through curved
- *      spacetime until it hits the disk, the sky, or the horizon.
+ *     scene (intro OR ray tracer)  ->  bloom chain  ->  tone map to screen
  *
- * Passes after the explosion: trace -> bloom (down/up chain) -> composite.
+ * The story, in order:
+ *
+ *   1. Singularity — a tiny glowing point that keeps pulling in streaks of
+ *      light and dust. Scrolling makes it shrink and pull harder.
+ *   2. Implosion   — at the end of the scroll a front sweeps inward and
+ *      swallows all the light into a pin point. A beat of darkness.
+ *   3. Detonation  — a white-hot fireball that cools to amber, rays, sparks,
+ *      camera shake. The new world only exists behind the fireball front.
+ *   4. Formation   — as the fire thins out the black hole is already there.
+ *      A ring of fire races outward through the disk plane and ignites the
+ *      accretion disk behind it, while the camera sweeps from a top-down
+ *      view (the spiral of the intro) to the edge-on view and everything
+ *      cools down.
+ *   5. Gargantua   — ray-traced Schwarzschild black hole with a blackbody
+ *      disk, relativistic Doppler beaming and temporal accumulation.
  *
  * Debug / screenshot params (render one frozen frame):
- *   ?prog=0.5          singularity at 50% collapse
- *   ?boom=0.4          0.4s after the explosion (?boom=6 = settled)
- *   ?still=6           time (seconds) to freeze at; combine with the above
+ *   ?prog=0.5      singularity at 50% collapse
+ *   ?charge=0.6    60% through the implosion
+ *   ?boom=0.4      0.4s after the detonation (?boom=9 = settled)
+ *   ?still=6       time (seconds) to freeze at; combine with the above
  */
 (() => {
   'use strict';
@@ -30,13 +37,14 @@
   const params = new URLSearchParams(location.search);
   const dbgStill = parseFloat(params.get('still'));
   const dbgProg = parseFloat(params.get('prog'));
+  const dbgCharge = parseFloat(params.get('charge'));
   const dbgBoom = parseFloat(params.get('boom'));
-  const debug = !isNaN(dbgStill) || !isNaN(dbgProg) || !isNaN(dbgBoom);
+  const debug = !isNaN(dbgStill) || !isNaN(dbgProg) || !isNaN(dbgCharge) || !isNaN(dbgBoom);
 
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   window.scrollTo(0, 0);
 
-  const finishIntro = () => root.classList.add('is-exploded', 'intro-done');
+  const finishIntro = () => root.classList.add('is-charging', 'is-exploded', 'intro-done');
   const fallback = (err) => {
     if (err) console.error(err);
     root.classList.add('no-webgl');
@@ -84,6 +92,7 @@ void main(){
 }`;
 
   const HEAD = '#version 300 es\nprecision highp float;\nprecision highp int;\n' + (hdr ? '' : '#define LDR\n') + `
+#define PI 3.14159265
 #ifdef LDR
 vec3 enc(vec3 c){ return sqrt(clamp(c / 16.0, 0.0, 1.0)); }
 vec3 dec(vec3 c){ return c * c * 16.0; }
@@ -91,9 +100,147 @@ vec3 dec(vec3 c){ return c * c * 16.0; }
 vec3 enc(vec3 c){ return c; }
 vec3 dec(vec3 c){ return c; }
 #endif
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
 `;
 
-  /* Units: Schwarzschild radius r_s = 1, c = 1. The disk lies in the y = 0 plane. */
+  /* ----- Acts 1-2: the singularity and its implosion (2D, HDR) ----- */
+  const INTRO = HEAD + `
+out vec4 o;
+uniform vec2  uRes;
+uniform float uTime;    // seconds since load
+uniform float uFlow;    // accumulated inward flow (integral of the pull speed)
+uniform float uProg;    // 0..1 collapse, scroll driven
+uniform float uCharge;  // 0..1 implosion, time driven
+
+float vn2(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1, 0)), u.x),
+             mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), u.x), u.y);
+}
+float fbm2(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+  for (int i = 0; i < 5; i++) { v += a * vn2(p); p = m * p; a *= 0.5; }
+  return v;
+}
+
+// A sparse scatter of stars
+vec3 stars2D(vec2 q) {
+  vec3 c = vec3(0.0);
+  for (int l = 0; l < 2; l++) {
+    float scale = l == 0 ? 18.0 : 40.0;
+    vec2 g = q * scale + float(l) * 31.7;
+    vec2 id = floor(g);
+    vec2 f = fract(g) - 0.5;
+    float h = hash21(id);
+    if (h > 0.972) {
+      vec2 o2 = vec2(hash21(id + 7.0), hash21(id + 13.0)) - 0.5;
+      float b = (1.0 - smoothstep(0.0, 0.1, length(f - o2 * 0.7))) * (h - 0.972) * 30.0;
+      b *= 0.65 + 0.35 * sin(uTime * 1.7 + h * 80.0);
+      c += b * mix(vec3(1.0, 0.78, 0.55), vec3(0.85, 0.88, 1.0), hash21(id + 3.0));
+    }
+  }
+  return c;
+}
+
+// Thin streaks travelling inward along spiral lanes.
+float streaks(float ang, float lr, float d, float px, float arms, float twist, float rate, float seed) {
+  float k = (ang + twist * lr) * arms / (2.0 * PI) + seed;
+  float id = mod(floor(k), arms);           // wrap so lanes match across the atan seam
+  float w = fract(k) - 0.5;
+  float hId = hash21(vec2(id, seed));
+  float lane = d * 2.0 * PI / arms / sqrt(1.0 + twist * twist);
+  float line = exp(-pow(w * lane / (1.4 * px), 2.0));
+  float t = lr * 2.2 + uFlow * rate * (0.7 + 0.6 * hId) + hId * 17.0;
+  float frag = smoothstep(0.58, 0.82, vn2(vec2(t, id * 3.7 + seed)));
+  return line * frag * step(0.35, hId);
+}
+
+void main(){
+  float minRes = min(uRes.x, uRes.y);
+  float px = 1.0 / minRes;
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / minRes;
+
+  float e = uProg;
+  float ee = e * e * (3.0 - 2.0 * e);
+  float c = uCharge;
+
+  // core radius: small, shrinking; the implosion crushes it to a pin point
+  float s = mix(0.026, 0.0035, pow(e, 0.75));
+  s *= 1.0 + 0.05 * sin(uTime * 2.6);
+  s *= 1.0 - 0.94 * smoothstep(0.0, 0.8, c);
+
+  // instability: builds up, then goes dead still right before the blast
+  float shake = smoothstep(0.7, 1.0, e) * (1.0 + 2.5 * c) * (1.0 - smoothstep(0.6, 0.85, c));
+  p += shake * 0.006 * vec2(sin(uTime * 53.0), cos(uTime * 47.0)) * (0.5 + 0.5 * sin(uTime * 7.0));
+
+  float d = max(length(p), 1e-4);
+  float ang = atan(p.y, p.x);
+  float lr = log(d);
+
+  // implosion: a front sweeps inward and swallows all the light
+  float front = max(3.0 * (1.0 - smoothstep(0.0, 0.85, c)), 1e-3);
+  float alive = 1.0 - smoothstep(front * 0.55, front, d);
+  float ember = 1.0 - smoothstep(0.86, 0.97, c);   // the last glow dies: a beat of darkness
+
+  // gravitational lensing of the starfield, stronger as it collapses
+  float rE = s * 2.6 + 0.045 * ee + 0.25 * c * c;
+  vec2 q = p - p / d * (rE * rE / d);
+  vec3 col = stars2D(q) * smoothstep(s, s * 4.0, d) * mix(1.0, 0.45, ee) * alive;
+
+  // faint warm haze being pulled in
+  float sw = lr * 1.5 + uTime * 0.25;
+  vec2 dir = mat2(cos(sw), sin(sw), -sin(sw), cos(sw)) * (p / d);
+  float hz = fbm2(dir * 2.2 + vec2(lr * 2.0 + uFlow * 0.4, 3.7));
+  col += vec3(0.30, 0.08, 0.02) * pow(hz, 2.5) * exp(-d * 2.2) * 0.7 * alive;
+
+  // light streaks spiralling inward
+  float fadeFar = (1.0 - smoothstep(0.12, 0.85, d)) * smoothstep(s * 1.2, s * 2.5, d) * alive;
+  float st = streaks(ang, lr, d, px, 9.0, 1.4, 1.0, 0.0)
+           + 0.7 * streaks(ang, lr, d, px, 14.0, 2.3, 1.3, 5.0)
+           + 0.5 * streaks(ang + 1.3, lr, d, px, 6.0, 0.8, 0.8, 11.0);
+  col += mix(vec3(1.0, 0.45, 0.1), vec3(1.0, 0.8, 0.55), 1.0 - smoothstep(0.02, 0.3, d))
+         * st * fadeFar * (0.9 + 1.4 * ee + 1.5 * c) * (1.0 + 0.04 / (d + 0.02));
+
+  // dust motes spiralling in
+  {
+    float k = (ang + 1.8 * lr) * 40.0 / (2.0 * PI);
+    float t = lr * 9.0 + uFlow * 2.5;
+    vec2 g = vec2(k, t);
+    vec2 id = floor(g);
+    id.x = mod(id.x, 40.0);
+    vec2 f = fract(g) - 0.5;
+    float h = hash21(id + 91.0);
+    float mote = (1.0 - smoothstep(0.0, 0.22, length(f))) * step(0.86, h);
+    col += vec3(1.0, 0.6, 0.25) * mote * fadeFar * 0.9;
+  }
+
+  // the edge of the collapsing front: the last light being dragged in
+  float fr = front * 0.75;
+  col += vec3(1.0, 0.55, 0.2) * exp(-pow((d - fr) / (0.008 + 0.05 * fr), 2.0)) * c * 0.9 * ember;
+
+  // the glowing rim and halo
+  float ring = exp(-pow((d - s * 1.12) / (s * 0.2 + 0.8 * px), 2.0));
+  col += vec3(1.0, 0.78, 0.5) * ring * (1.8 + 2.5 * ee) * (1.0 + 5.0 * c) * ember;
+  col += vec3(1.0, 0.42, 0.08) * exp(-(d - s) / (s * 1.4)) * (0.7 + ee) * ember;
+  col += vec3(1.0, 0.4, 0.08) * (s / d) * 0.12 * ember;
+
+  // the dark core
+  col *= smoothstep(s * 0.9, s * 1.02, d);
+
+  // to linear HDR, so it blooms and tone-maps like everything else
+  col = pow(max(col, 0.0), vec3(2.2));
+  o = vec4(enc(min(col, vec3(48.0))), 1.0);
+}`;
+
+  /* ----- Acts 3-5: detonation, formation, Gargantua -----
+     Units: Schwarzschild radius r_s = 1, c = 1. The disk lies in the y = 0 plane. */
   const TRACE = HEAD + `
 out vec4 o;
 uniform vec2 uRes;
@@ -109,11 +256,14 @@ uniform float uStep;
 uniform int uMaxSteps;
 uniform float uPix;
 uniform float uBlend;
-uniform float uROut;     // disk outer radius (grows after the explosion)
 uniform float uShift;    // vertical framing offset
+uniform float uBoom;     // seconds since the detonation
+uniform float uWave;     // radius of the ignition wave in the disk plane
+uniform float uWaveAmp;  // its strength (0 once everything has settled)
 uniform sampler2D uHistory;
 
-const float RIN = 3.0;   // innermost stable circular orbit
+const float RIN = 3.0;    // innermost stable circular orbit
+const float ROUT = 12.0;
 
 float hash13(vec3 p3){
   p3 = fract(p3 * 0.1031);
@@ -200,42 +350,67 @@ float diskNoise(float r, float ang, float seed){
 
 vec4 disk(vec3 p, vec3 rd){
   float r = length(p.xz);
-  if (r < RIN || r > uROut) return vec4(0.0);
-  float phi = atan(p.z, p.x);
-  float om = sqrt(0.5 / (r * r * r));              // Keplerian angular velocity
-
-  // Two cross-faded phases so differential rotation never winds the texture up forever.
-  const float T = 48.0;
-  float ta = mod(uTime, T), tb = mod(uTime + 0.5 * T, T);
-  float wa = 1.0 - abs(2.0 * ta / T - 1.0), wb = 1.0 - wa;
-  float na = diskNoise(r, phi + om * (ta + 26.0), 0.0);
-  float nb = diskNoise(r, phi + om * (tb + 26.0) + 2.1, 31.7);
-  float n = (na * wa + nb * wb - 0.5) / sqrt(wa * wa + wb * wb) + 0.5;
-
-  float bands = 0.6 * vnoise(vec3(r * 2.1, 7.1, 3.3)) + 0.4 * vnoise(vec3(r * 5.7, 1.7, 9.2));
-  float streak = smoothstep(0.22, 0.82, n);
-  float tex = (0.30 + 1.25 * streak * streak) * (0.55 + 0.9 * bands);
-
-  float inner = smoothstep(RIN, RIN + 0.55, r);
-  float outer = smoothstep(uROut, uROut - 5.0, r);
-  float alpha = inner * clamp(outer * (0.45 + 1.5 * streak) * 1.5, 0.0, 1.0);
-
-  // Thin-disk flux profile: zero at the inner edge, peak near 1.36 r_in, then r^-3 falloff.
-  float x = RIN / r;
-  float flux = x * x * x * (1.0 - sqrt(x)) / 0.05665;
-  float Tl = uTemp * pow(flux, 0.25);
+  bool waveOn = uWaveAmp > 0.002;
+  if (r < (waveOn ? 1.3 : RIN) || r > (waveOn ? max(ROUT, uWave + 5.0) : ROUT)) return vec4(0.0);
 
   // Relativistic Doppler + gravitational redshift of the orbiting gas.
+  float rr = max(r, RIN);
   vec3 vel = vec3(p.z, 0.0, -p.x) / r;
-  float beta = sqrt(0.5 / (r - 1.0));
+  float beta = sqrt(0.5 / (rr - 1.0));
   float gam = inversesqrt(1.0 - beta * beta);
-  float g = sqrt(1.0 - 1.0 / r) / (gam * (1.0 - beta * dot(vel, -rd)));
+  float g = sqrt(1.0 - 1.0 / rr) / (gam * (1.0 - beta * dot(vel, -rd)));
   g = mix(1.0, g, uDoppler);
   float g2 = g * g;
 
-  vec3 c = blackbody(Tl * g);
-  float I = pow(flux, 0.7) * g2 * g2 * tex * 2.0;
-  return vec4(c * I * alpha, alpha);
+  vec4 res = vec4(0.0);
+
+  if (r >= RIN && r <= ROUT) {
+    float phi = atan(p.z, p.x);
+    float om = sqrt(0.5 / (r * r * r));              // Keplerian angular velocity
+
+    // Two cross-faded phases so differential rotation never winds the texture up forever.
+    const float T = 48.0;
+    float ta = mod(uTime, T), tb = mod(uTime + 0.5 * T, T);
+    float wa = 1.0 - abs(2.0 * ta / T - 1.0), wb = 1.0 - wa;
+    float na = diskNoise(r, phi + om * (ta + 26.0), 0.0);
+    float nb = diskNoise(r, phi + om * (tb + 26.0) + 2.1, 31.7);
+    float n = (na * wa + nb * wb - 0.5) / sqrt(wa * wa + wb * wb) + 0.5;
+
+    float bands = 0.6 * vnoise(vec3(r * 2.1, 7.1, 3.3)) + 0.4 * vnoise(vec3(r * 5.7, 1.7, 9.2));
+    float streak = smoothstep(0.22, 0.82, n);
+    float tex = (0.30 + 1.25 * streak * streak) * (0.55 + 0.9 * bands);
+
+    float inner = smoothstep(RIN, RIN + 0.55, r);
+    float outer = smoothstep(ROUT, ROUT - 5.0, r);
+    float alpha = inner * clamp(outer * (0.45 + 1.5 * streak) * 1.5, 0.0, 1.0);
+
+    // Thin-disk flux profile: zero at the inner edge, peak near 1.36 r_in, then r^-3 falloff.
+    float x = RIN / r;
+    float flux = x * x * x * (1.0 - sqrt(x)) / 0.05665;
+    float Tl = uTemp * pow(flux, 0.25);
+    float I = pow(flux, 0.7) * g2 * g2 * tex * 2.0;
+
+    // Formation: the disk only exists behind the ignition wave, and is
+    // still glowing hot where the wave has just passed.
+    float lit = 1.0 - smoothstep(uWave - 0.8, uWave + 0.2, r);
+    float heat = uWaveAmp * exp(-max(uWave - r, 0.0) / 2.5);
+    Tl *= 1.0 + 0.35 * heat;
+    I *= 1.0 + 0.7 * heat;
+    alpha *= lit;
+
+    res = vec4(blackbody(Tl * g) * I * alpha, alpha);
+  }
+
+  if (waveOn) {
+    // The ignition wave itself: a ring of fire racing outward through the disk plane.
+    float w = 0.25 + 0.03 * uWave;
+    float band = exp(-pow((r - uWave) / w, 2.0));
+    band *= 0.55 + 0.9 * vnoise(vec3(p.xz * 0.9, uTime * 0.3));
+    float a2 = clamp(band * uWaveAmp, 0.0, 1.0) * 0.7;
+    vec3 wc = blackbody(uTemp * 1.1 * g) * band * uWaveAmp * 4.0 * g2 * g2;
+    res = vec4(wc + res.rgb * (1.0 - a2), 1.0 - (1.0 - a2) * (1.0 - res.a));
+  }
+  return res;
 }
 
 /* ----- Geodesic integration -----
@@ -276,6 +451,50 @@ vec3 trace(vec3 ro, vec3 rd){
   return col;
 }
 
+/* ----- The detonation, in screen space, added in HDR so it blooms ----- */
+vec3 detonate(vec3 col, vec2 p, float b){
+  float px = 1.0 / min(uRes.x, uRes.y);
+  float d = max(length(p), 1e-4);
+  vec2 dir = p / d;
+  vec3 hot = blackbody(mix(2500.0, 6000.0, exp(-b * 1.6)));    // warm white, cooling to amber
+
+  // the fireball front races outward; the new world only exists behind it
+  float Rf = 2.6 * (1.0 - exp(-b * 9.0));
+  float inside = 1.0 - smoothstep(Rf - 0.3, Rf, d);
+  col *= inside;
+
+  // the fireball: blinding at first, then it thins out and the hole shows through
+  float fire = 10.0 * exp(-b * 8.0) + 1.6 * exp(-b * 2.2);
+  col += hot * fire * (0.25 + exp(-d * 3.2)) * inside;
+  col += hot * 10.0 * exp(-pow((d - Rf) / 0.04, 2.0)) * exp(-b * 6.0);
+
+  // rays of light breaking out of the core
+  float rays = pow(vnoise(vec3(dir * 5.0, b * 1.5 + 3.0)), 3.0)
+             + 0.5 * pow(vnoise(vec3(dir * 13.0, b * 2.0 + 9.0)), 3.0);
+  col += hot * rays * smoothstep(0.08, 0.32, d) * exp(-d * 1.6) * 9.0 * exp(-b * 4.0) * inside;
+
+  // pressure wave
+  float R1 = 1.7 * (1.0 - exp(-b * 1.6));
+  col += hot * exp(-pow((d - R1) / (0.006 + 0.03 * b), 2.0)) * 5.0 * exp(-b * 1.7);
+
+  // sparks flung outward
+  float ang = atan(p.y, p.x);
+  for (int l = 0; l < 2; l++) {
+    float bins = l == 0 ? 90.0 : 150.0;
+    float k = (ang + PI) / (2.0 * PI) * bins;
+    float id = floor(k);
+    float w = fract(k) - 0.5;
+    float hd = hash21(vec2(id, 3.1 + float(l) * 7.0));
+    float head = (0.35 + 1.5 * hd) * (1.0 - exp(-b * (l == 0 ? 2.0 : 1.2)));
+    float len = 0.02 + 0.14 * hd * exp(-b * 0.8);
+    float lane = d * 2.0 * PI / bins;
+    float line = exp(-pow(w * lane / (1.3 * px), 2.0));
+    float seg = smoothstep(head - len, head, d) * step(d, head);
+    col += blackbody(mix(2200.0, 5200.0, hd)) * line * seg * step(0.5, hd) * 9.0 * exp(-b * 1.2);
+  }
+  return col;
+}
+
 void main(){
   vec2 frag = gl_FragCoord.xy + uJitter;
   vec2 uv = (2.0 * frag - uRes) / uDen;
@@ -283,6 +502,7 @@ void main(){
   vec3 rd = normalize(uCam * vec3(uv * uTanHalf, 1.0));
   vec3 col = trace(uCamPos, rd);
   if (!(col.r >= 0.0 && col.g >= 0.0 && col.b >= 0.0)) col = vec3(0.0);
+  if (uBoom < 8.0) col = detonate(col, (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y), uBoom);
   col = min(col, vec3(48.0));
   vec3 hist = dec(texture(uHistory, gl_FragCoord.xy / uRes).rgb);
   if (!(hist.r >= 0.0 && hist.g >= 0.0 && hist.b >= 0.0)) hist = col;
@@ -322,7 +542,6 @@ void main(){
   o = vec4(enc(dec(texture(uHigh, vUv).rgb) + s / 12.0), 1.0);
 }`;
 
-  /* Composite: tone-mapped Gargantua, plus the 2D intro / explosion effects. */
   const COMP = HEAD + `
 in vec2 vUv; out vec4 o;
 uniform sampler2D uScene;
@@ -330,173 +549,24 @@ uniform sampler2D uBloomTex;
 uniform float uBloomAmt;
 uniform float uExposure;
 uniform float uSeed;
-uniform vec2  uRes;      // canvas size in device pixels
-uniform float uDpr;      // device pixels per CSS pixel
-uniform float uTime;     // seconds since load
-uniform float uProg;     // 0..1 intro collapse
-uniform float uBoom;     // seconds since explosion, < 0 before it
-
-#define PI 3.14159265
-
+uniform float uFade;     // fade in on load
+uniform vec2  uShake;    // camera shake from the blast
 float hash12(vec2 p){
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
 }
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-float vn2(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash21(i), hash21(i + vec2(1, 0)), u.x),
-             mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), u.x), u.y);
-}
-float fbm2(vec2 p) {
-  float v = 0.0, a = 0.5;
-  mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
-  for (int i = 0; i < 5; i++) { v += a * vn2(p); p = m * p; a *= 0.5; }
-  return v;
-}
 vec3 aces(vec3 x){
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
-
-// Sparse 2D stars for the intro (kept deliberately few)
-vec3 stars2D(vec2 q) {
-  vec3 c = vec3(0.0);
-  for (int l = 0; l < 2; l++) {
-    float scale = l == 0 ? 18.0 : 40.0;
-    vec2 g = q * scale + float(l) * 31.7;
-    vec2 id = floor(g);
-    vec2 f = fract(g) - 0.5;
-    float h = hash21(id);
-    if (h > 0.972) {
-      vec2 o2 = vec2(hash21(id + 7.0), hash21(id + 13.0)) - 0.5;
-      float b = smoothstep(0.1, 0.0, length(f - o2 * 0.7)) * (h - 0.972) * 30.0;
-      b *= 0.65 + 0.35 * sin(uTime * 1.7 + h * 80.0);
-      c += b * mix(vec3(1.0, 0.78, 0.55), vec3(0.85, 0.88, 1.0), hash21(id + 3.0));
-    }
-  }
-  return c;
-}
-
-// Thin streaks travelling inward along spiral lanes.
-float streaks(float ang, float lr, float d, float px, float arms, float twist, float speed, float seed) {
-  float k = (ang + twist * lr) * arms / (2.0 * PI) + seed;
-  float id = mod(floor(k), arms);           // wrap so lanes match across the atan seam
-  float w = fract(k) - 0.5;
-  float hId = hash21(vec2(id, seed));
-  float lane = d * 2.0 * PI / arms / sqrt(1.0 + twist * twist);
-  float line = exp(-pow(w * lane / (1.4 * px), 2.0));
-  float t = lr * 2.2 + uTime * speed * (0.7 + 0.6 * hId) + hId * 17.0;
-  float frag = smoothstep(0.58, 0.82, vn2(vec2(t, id * 3.7 + seed)));
-  return line * frag * step(0.35, hId);
-}
-
-vec3 singularity(vec2 p, float px) {
-  float e = uProg;
-  float ee = e * e * (3.0 - 2.0 * e);
-
-  float s = mix(0.026, 0.0035, pow(e, 0.75));
-  s *= 1.0 + 0.05 * sin(uTime * 2.6);
-
-  float shake = smoothstep(0.7, 1.0, e);
-  p += shake * 0.006 * vec2(sin(uTime * 53.0), cos(uTime * 47.0)) * (0.5 + 0.5 * sin(uTime * 7.0));
-
-  float d = max(length(p), 1e-4);
-  float ang = atan(p.y, p.x);
-  float lr = log(d);
-
-  float rE = s * 2.6 + 0.045 * ee;
-  vec2 q = p - p / d * (rE * rE / d);
-  vec3 col = stars2D(q) * smoothstep(s, s * 4.0, d) * mix(1.0, 0.45, ee);
-
-  float sw = lr * 1.5 + uTime * 0.25;      // swirl, without an angle seam
-  vec2 dir = mat2(cos(sw), sin(sw), -sin(sw), cos(sw)) * (p / d);
-  float hz = fbm2(dir * 2.2 + vec2(lr * 2.0 + uTime * 0.6, 3.7));
-  col += vec3(0.30, 0.08, 0.02) * pow(hz, 2.5) * exp(-d * 2.2) * 0.7;
-
-  float speed = 0.5 + 2.2 * ee;
-  float fadeFar = smoothstep(0.85, 0.12, d) * smoothstep(s * 1.2, s * 2.5, d);
-  float st = streaks(ang, lr, d, px, 9.0, 1.4, speed, 0.0)
-           + 0.7 * streaks(ang, lr, d, px, 14.0, 2.3, speed * 1.3, 5.0)
-           + 0.5 * streaks(ang + 1.3, lr, d, px, 6.0, 0.8, speed * 0.8, 11.0);
-  col += mix(vec3(1.0, 0.45, 0.1), vec3(1.0, 0.8, 0.55), smoothstep(0.3, 0.02, d))
-         * st * fadeFar * (0.9 + 1.4 * ee) * (1.0 + 0.04 / (d + 0.02));
-
-  {
-    float k = (ang + 1.8 * lr) * 40.0 / (2.0 * PI);
-    float t = lr * 9.0 + uTime * speed * 2.5;
-    vec2 g = vec2(k, t);
-    vec2 id = floor(g);
-    id.x = mod(id.x, 40.0);                 // wrap around the circle
-    vec2 f = fract(g) - 0.5;
-    float h = hash21(id + 91.0);
-    float mote = smoothstep(0.22, 0.0, length(f)) * step(0.86, h);
-    col += vec3(1.0, 0.6, 0.25) * mote * fadeFar * 0.9;
-  }
-
-  float ring = exp(-pow((d - s * 1.12) / (s * 0.2 + 0.8 * px), 2.0));
-  col += vec3(1.0, 0.78, 0.5) * ring * (1.8 + 2.5 * ee);
-  col += vec3(1.0, 0.42, 0.08) * exp(-(d - s) / (s * 1.4)) * (0.7 + ee);
-  col += vec3(1.0, 0.4, 0.08) * (s / d) * 0.12;
-
-  col *= smoothstep(s * 0.9, s * 1.02, d);
-  return col;
-}
-
 void main(){
-  float minRes = min(uRes.x, uRes.y);
-  float px = uDpr / minRes;                  // one CSS pixel, in uv units
-  vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / minRes;
-  vec3 c;
-
-  if (uBoom < 0.0) {
-    c = 1.0 - exp(-singularity(uv, px) * 1.35);
-    c *= 1.0 - 0.45 * dot(uv, uv);
-  } else {
-    // Gargantua: bloom, exposure, vignette, ACES, gamma
-    vec3 g = dec(texture(uScene, vUv).rgb) + dec(texture(uBloomTex, vUv).rgb) * uBloomAmt;
-    g *= uExposure;
-    vec2 q = vUv - 0.5;
-    g *= 1.0 - 0.55 * dot(q, q);
-    g = pow(aces(g), vec3(1.0 / 2.2));
-
-    // the shockwave reveals it
-    float tb = uBoom;
-    float d = length(uv);
-    float R = 1.9 * (1.0 - exp(-tb * 2.4));
-    float reveal = smoothstep(R, R - 0.18, d);
-    vec3 outside = 1.0 - exp(-stars2D(uv) * 0.45);
-    c = mix(outside, g, reveal);
-
-    // explosion light, added in tone-mapped space
-    vec3 E = vec3(0.0);
-    float ringW = 0.012 + 0.06 * tb;
-    E += vec3(1.0, 0.6, 0.25) * exp(-pow((d - R) / ringW, 2.0)) * exp(-tb * 1.4) * 1.6;
-
-    float ang = atan(uv.y, uv.x);
-    float bins = 110.0;
-    float k = (ang + PI) / (2.0 * PI) * bins;
-    float id = floor(k);
-    float w = fract(k) - 0.5;
-    float hd = hash21(vec2(id, 3.1));
-    float head = (0.5 + 1.3 * hd) * (1.0 - exp(-tb * 2.2));
-    float len = 0.03 + 0.12 * hd;
-    float lane = d * 2.0 * PI / bins;
-    float line = exp(-pow(w * lane / (1.4 * px), 2.0));
-    float seg = smoothstep(head - len, head, d) * step(d, head);
-    E += vec3(1.0, 0.65, 0.3) * line * seg * step(0.45, hd) * exp(-tb * 1.3) * 1.5;
-
-    E += vec3(1.0, 0.72, 0.45) * exp(-tb * 5.5) * (0.8 + 2.5 * exp(-d * 5.0));
-
-    c = 1.0 - (1.0 - c) * exp(-E * 1.35);
-  }
-
-  c *= smoothstep(0.0, 1.2, uTime);
+  vec2 uv = vUv + uShake;
+  vec3 c = dec(texture(uScene, uv).rgb) + dec(texture(uBloomTex, uv).rgb) * uBloomAmt;
+  c *= uExposure;
+  vec2 q = vUv - 0.5;
+  c *= 1.0 - 0.55 * dot(q, q);
+  c = pow(aces(c), vec3(1.0 / 2.2));
+  c *= uFade;
   c += (hash12(gl_FragCoord.xy + uSeed) - 0.5) * (2.0 / 255.0);
   o = vec4(c, 1.0);
 }`;
@@ -524,9 +594,10 @@ void main(){
     return { p, u };
   }
 
-  let pTrace, pDown, pUp, pComp;
+  let pIntro, pTrace, pDown, pUp, pComp;
   try {
     vsObj = compile(gl.VERTEX_SHADER, VS);
+    pIntro = program(INTRO);
     pTrace = program(TRACE);
     pDown = program(DOWN);
     pUp = program(UP);
@@ -541,13 +612,14 @@ void main(){
   /* ---------- Settings ---------- */
   const LOOK = { doppler: 0.5, temp: 4500, glow: 1, ev: 0, step: 0.06, maxSteps: 300 };
   const HOME = { yaw: 0.55, pitch: 0.105, dist: 19 };
-  const BIRTH_DIST = 140;          // Gargantua is born far away (a dot) and rushes in
+  const IMPLODE = 0.9;             // seconds from the end of the scroll to the blast
   let autoScale = 1.0;
 
   /* ---------- Render targets ---------- */
   let scene = [], down = [], up = [];
   let fresh = true;
   let settle = 0;
+  let warmed = false;
 
   function rebuild() {
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -573,22 +645,30 @@ void main(){
     settle = 30;
   }
 
-  /* ---------- Scroll -> collapse progress ---------- */
+  /* ---------- Scroll -> collapse -> implosion -> detonation ---------- */
   let progTarget = 0;
   let prog = 0;
-  let boomAt = null;   // performance.now() of the explosion (null = not yet)
+  let flow = 0;         // accumulated inward flow for the intro streaks
+  let trigAt = null;    // performance.now() when the implosion started (null = not yet)
+  let exploded = false;
 
   function readScroll() {
-    if (boomAt !== null) return;
+    if (trigAt !== null) return;
     const max = intro.offsetHeight - window.innerHeight;
     progTarget = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 1;
   }
   window.addEventListener('scroll', readScroll, { passive: true });
 
-  function explode(now) {
-    if (boomAt !== null) return;
-    boomAt = now;
-    prog = progTarget = 1;
+  function trigger(now) {
+    if (trigAt !== null) return;
+    trigAt = now;
+    progTarget = 1;
+    root.classList.add('is-charging');
+  }
+  skipBtn.addEventListener('click', () => trigger(performance.now()));
+
+  function onDetonate() {
+    exploded = true;
     fresh = true;
     root.classList.add('is-exploded');
     // Hidden behind the flash: drop the tall scroll area so the page starts at the hero
@@ -597,7 +677,6 @@ void main(){
       window.scrollTo(0, 0);
     }, 120);
   }
-  skipBtn.addEventListener('click', () => explode(performance.now()));
 
   /* ---------- Mouse parallax ---------- */
   const target = { x: 0, y: 0 };
@@ -619,6 +698,7 @@ void main(){
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(loc, unit);
   }
+  const pullSpeed = (p, c) => 0.5 + 2.2 * p * p * (3 - 2 * p) + 16 * c * c;
 
   let start = performance.now();
   let last = start;
@@ -633,7 +713,9 @@ void main(){
   const prevCam = { yaw: 0, pitch: 0, dist: 0 };
 
   if (reduceMotion) {
-    boomAt = start - 10000;   // skip straight to the settled black hole
+    trigAt = start - 60000;   // skip straight to the settled black hole
+    exploded = true;
+    prog = progTarget = 1;
     finishIntro();
   }
   if (debug) {
@@ -641,10 +723,9 @@ void main(){
     start = performance.now() - t0 * 1000;
     simTime = t0 * 2.6;
     if (!isNaN(dbgProg)) prog = progTarget = dbgProg;
-    if (!isNaN(dbgBoom)) {
-      boomAt = performance.now() - dbgBoom * 1000;
-      finishIntro();
-    }
+    if (!isNaN(dbgCharge)) { prog = progTarget = 1; root.classList.add('is-charging'); }
+    if (!isNaN(dbgBoom)) { prog = progTarget = 1; exploded = true; finishIntro(); }
+    flow = t0 * pullSpeed(prog, 0) + (isNaN(dbgCharge) ? 0 : 5 * dbgCharge * dbgCharge * dbgCharge);
   }
 
   new ResizeObserver(() => { pendingResize = true; }).observe(canvas);
@@ -655,6 +736,65 @@ void main(){
       requestAnimationFrame(frame);
     }
   });
+
+  // Ray-trace the scene into S. boom = seconds since the detonation.
+  function drawTrace(S, H, boom, t) {
+    const k = Math.exp(-boom * 0.9);        // 1 at the blast, easing to 0
+    const cam = {
+      yaw: HOME.yaw + orbitYaw + mouse.x * 0.25 - 0.7 * Math.exp(-boom * 0.7),
+      pitch: Math.min(1.45, HOME.pitch + mouse.y * 0.05 + 0.85 * k),   // sweeps down from above
+      dist: HOME.dist + 9 * k
+    };
+    const motion = Math.abs(cam.yaw - prevCam.yaw) + Math.abs(cam.pitch - prevCam.pitch) +
+      Math.abs(cam.dist - prevCam.dist) / cam.dist;
+    Object.assign(prevCam, cam);
+
+    const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    const pos = [cam.dist * cp * cy, cam.dist * sp, cam.dist * cp * sy];
+    const f = [-cp * cy, -sp, -cp * sy];
+    let r = [-f[2], 0, f[0]];
+    const rl = Math.hypot(r[0], r[2]) || 1;
+    r = [r[0] / rl, 0, r[2] / rl];
+    const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+
+    const den = Math.min(S.h, S.w / 1.4);
+    const tanHalf = Math.tan(22.5 * Math.PI / 180);
+    // no history while the blast is changing every pixel
+    const blend = (fresh || boom < 2.2) ? 1.0 : (motion > 0.002 ? 0.9 : (motion > 0.0001 ? 0.62 : 0.4));
+    fresh = false;
+    // the ignition wave: crosses the disk, then dies out as it leaves it
+    const waveR = 1.6 + 6.0 * Math.max(boom - 0.25, 0);
+    const wq = Math.min(1, Math.max(0, (waveR - 8) / 7));
+    const waveAmp = Math.exp(-Math.max(boom - 1.0, 0) * 1.1) * (1 - wq * wq * (3 - 2 * wq));
+    const waveOn = waveAmp > 0.003;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, S.fbo);
+    gl.viewport(0, 0, S.w, S.h);
+    gl.useProgram(pTrace.p);
+    const U = pTrace.u;
+    gl.uniform2f(U.uRes, S.w, S.h);
+    gl.uniform1f(U.uDen, den);
+    const j = (frameNo % 8) + 1;
+    if (blend < 1) gl.uniform2f(U.uJitter, halton(j, 2) - 0.5, halton(j, 3) - 0.5);
+    else gl.uniform2f(U.uJitter, 0, 0);
+    gl.uniform3f(U.uCamPos, pos[0], pos[1], pos[2]);
+    gl.uniformMatrix3fv(U.uCam, false, [r[0], r[1], r[2], u[0], u[1], u[2], f[0], f[1], f[2]]);
+    gl.uniform1f(U.uTanHalf, tanHalf);
+    gl.uniform1f(U.uTime, simTime);
+    gl.uniform1f(U.uDoppler, LOOK.doppler);
+    gl.uniform1f(U.uTemp, LOOK.temp * (1 + 0.35 * k));          // born hotter, cools to amber
+    gl.uniform1f(U.uStep, LOOK.step);
+    gl.uniform1i(U.uMaxSteps, LOOK.maxSteps);
+    gl.uniform1f(U.uPix, 2 * tanHalf / den);
+    gl.uniform1f(U.uBlend, blend);
+    gl.uniform1f(U.uShift, 0.14 * (1 - k));
+    gl.uniform1f(U.uBoom, boom);
+    gl.uniform1f(U.uWave, waveOn ? waveR : 1e3);
+    gl.uniform1f(U.uWaveAmp, waveOn ? waveAmp : 0);
+    bindTex(0, H.tex, U.uHistory);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
 
   function frame(now) {
     if (!running) return;
@@ -670,127 +810,107 @@ void main(){
       rebuild();
     }
 
-    if (!debug) {
-      prog += (progTarget - prog) * 0.07;
-      if (boomAt === null && prog > 0.985) explode(now);
-      simTime += dt * (reduceMotion ? 0.4 : 2.6);
+    /* where are we in the story? */
+    let charge = 0, boom = -1;
+    if (trigAt !== null) {
+      const ts = (now - trigAt) / 1000;
+      charge = Math.min(1, ts / IMPLODE);
+      boom = ts - IMPLODE;
+    }
+    if (debug) {
+      if (!isNaN(dbgCharge)) charge = dbgCharge;
+      if (!isNaN(dbgBoom)) { charge = 1; boom = dbgBoom; }
+    } else {
+      prog += (progTarget - prog) * (1 - Math.exp(-dt * 4.5));
+      if (trigAt === null && prog > 0.985) trigger(now);
+      flow += dt * pullSpeed(prog, charge);
+      // the newborn disk spins fast, then settles
+      const spin = boom >= 0 ? 1 + 4 * Math.exp(-boom) : 1;
+      simTime += dt * (reduceMotion ? 0.4 : 2.6 * spin);
       if (!reduceMotion) orbitYaw += dt * 0.022;
       const k = 1 - Math.exp(-dt * (reduceMotion ? 0.6 : 2.0));
-      const driftX = Math.sin(t * 0.13) * 0.25;
-      const driftY = Math.sin(t * 0.09) * 0.2;
-      mouse.x += (target.x + driftX - mouse.x) * k;
-      mouse.y += (target.y + driftY - mouse.y) * k;
+      mouse.x += (target.x + Math.sin(t * 0.13) * 0.25 - mouse.x) * k;
+      mouse.y += (target.y + Math.sin(t * 0.09) * 0.2 - mouse.y) * k;
     }
+    if (boom >= 0 && !exploded) onDetonate();
 
     const p = Math.round(prog * 1000) / 1000;
     if (p !== lastP) { root.style.setProperty('--p', p); lastP = p; }
 
-    const boom = boomAt === null ? -1 : (debug && !isNaN(dbgBoom) ? dbgBoom : (now - boomAt) / 1000);
-    let lowTex = null, bloomLevels = 1;
     const S = scene[cur], H = scene[1 - cur];
 
-    if (boom >= 0) {
-      /* camera: born far away, rushes in, then drifts */
-      const grow = 1 - Math.exp(-boom * 1.8);
-      const settleIn = 1 - Math.pow(1 - Math.min(1, boom / 3), 3);
-      const cam = {
-        yaw: HOME.yaw + orbitYaw + mouse.x * 0.25,
-        pitch: HOME.pitch + mouse.y * 0.05,
-        dist: BIRTH_DIST + (HOME.dist - BIRTH_DIST) * grow
-      };
-      const motion = Math.abs(cam.yaw - prevCam.yaw) + Math.abs(cam.pitch - prevCam.pitch) +
-        Math.abs(cam.dist - prevCam.dist) / cam.dist;
-      Object.assign(prevCam, cam);
-
-      const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
-      const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
-      const pos = [cam.dist * cp * cy, cam.dist * sp, cam.dist * cp * sy];
-      const f = [-cp * cy, -sp, -cp * sy];
-      let r = [-f[2], 0, f[0]];
-      const rl = Math.hypot(r[0], r[2]) || 1;
-      r = [r[0] / rl, 0, r[2] / rl];
-      const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
-
-      const den = Math.min(S.h, S.w / 1.4);
-      const tanHalf = Math.tan(22.5 * Math.PI / 180);
-      // no history while it is being born (everything is moving fast)
-      const blend = (fresh || boom < 3.2) ? 1.0 : (motion > 0.002 ? 0.9 : (motion > 0.0001 ? 0.62 : 0.4));
-      fresh = false;
-
-      /* 1. trace */
-      gl.bindFramebuffer(gl.FRAMEBUFFER, S.fbo);
-      gl.viewport(0, 0, S.w, S.h);
-      gl.useProgram(pTrace.p);
-      let U = pTrace.u;
-      gl.uniform2f(U.uRes, S.w, S.h);
-      gl.uniform1f(U.uDen, den);
-      const j = (frameNo % 8) + 1;
-      if (blend < 1) gl.uniform2f(U.uJitter, halton(j, 2) - 0.5, halton(j, 3) - 0.5);
-      else gl.uniform2f(U.uJitter, 0, 0);
-      gl.uniform3f(U.uCamPos, pos[0], pos[1], pos[2]);
-      gl.uniformMatrix3fv(U.uCam, false, [r[0], r[1], r[2], u[0], u[1], u[2], f[0], f[1], f[2]]);
-      gl.uniform1f(U.uTanHalf, tanHalf);
-      gl.uniform1f(U.uTime, simTime);
-      gl.uniform1f(U.uDoppler, LOOK.doppler);
-      gl.uniform1f(U.uTemp, LOOK.temp);
-      gl.uniform1f(U.uStep, LOOK.step);
-      gl.uniform1i(U.uMaxSteps, LOOK.maxSteps);
-      gl.uniform1f(U.uPix, 2 * tanHalf / den);
-      gl.uniform1f(U.uBlend, blend);
-      gl.uniform1f(U.uROut, 3.6 + (12.0 - 3.6) * (1 - Math.exp(-boom * 1.4)));
-      gl.uniform1f(U.uShift, 0.14 * settleIn);
-      bindTex(0, H.tex, U.uHistory);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-      /* 2. bloom: downsample chain, then upsample and accumulate */
-      gl.useProgram(pDown.p);
-      U = pDown.u;
-      let src = S;
-      for (let i = 0; i < down.length; i++) {
-        const d = down[i];
-        gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
-        gl.viewport(0, 0, d.w, d.h);
-        bindTex(0, src.tex, U.uTex);
-        gl.uniform2f(U.uTexel, 1 / src.w, 1 / src.h);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        src = d;
-      }
-      gl.useProgram(pUp.p);
-      U = pUp.u;
-      let low = down[down.length - 1];
-      for (let i = down.length - 2; i >= 0; i--) {
-        const tt = up[i];
-        gl.bindFramebuffer(gl.FRAMEBUFFER, tt.fbo);
-        gl.viewport(0, 0, tt.w, tt.h);
-        bindTex(0, low.tex, U.uLow);
-        bindTex(1, down[i].tex, U.uHigh);
-        gl.uniform2f(U.uTexel, 1 / low.w, 1 / low.h);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        low = tt;
-      }
-      lowTex = low.tex;
-      bloomLevels = down.length;
-      cur = 1 - cur;
+    /* warm up the ray tracer on a few pixels so the blast doesn't stall on a shader compile */
+    if (!warmed) {
+      warmed = true;
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, 0, 2, 2);
+      drawTrace(S, H, 1000, t);
+      gl.disable(gl.SCISSOR_TEST);
+      fresh = true;
     }
 
-    /* 3. composite to screen */
+    /* 1. scene */
+    if (boom >= 0) {
+      drawTrace(S, H, boom, t);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, S.fbo);
+      gl.viewport(0, 0, S.w, S.h);
+      gl.useProgram(pIntro.p);
+      const U = pIntro.u;
+      gl.uniform2f(U.uRes, S.w, S.h);
+      gl.uniform1f(U.uTime, t);
+      gl.uniform1f(U.uFlow, flow);
+      gl.uniform1f(U.uProg, prog);
+      gl.uniform1f(U.uCharge, charge);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    /* 2. bloom: downsample chain, then upsample and accumulate */
+    gl.useProgram(pDown.p);
+    let U = pDown.u;
+    let src = S;
+    for (let i = 0; i < down.length; i++) {
+      const d = down[i];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
+      gl.viewport(0, 0, d.w, d.h);
+      bindTex(0, src.tex, U.uTex);
+      gl.uniform2f(U.uTexel, 1 / src.w, 1 / src.h);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      src = d;
+    }
+    gl.useProgram(pUp.p);
+    U = pUp.u;
+    let low = down[down.length - 1];
+    for (let i = down.length - 2; i >= 0; i--) {
+      const tt = up[i];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tt.fbo);
+      gl.viewport(0, 0, tt.w, tt.h);
+      bindTex(0, low.tex, U.uLow);
+      bindTex(1, down[i].tex, U.uHigh);
+      gl.uniform2f(U.uTexel, 1 / low.w, 1 / low.h);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      low = tt;
+    }
+
+    /* 3. tone map to screen */
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.useProgram(pComp.p);
-    const U = pComp.u;
+    U = pComp.u;
     bindTex(0, S.tex, U.uScene);
-    bindTex(1, lowTex || H.tex, U.uBloomTex);
-    gl.uniform1f(U.uBloomAmt, LOOK.glow * 0.5 / Math.max(1, bloomLevels));
-    // newborn Gargantua is overexposed, then settles
-    const boost = boom >= 0 ? 1 + 3 * Math.exp(-boom * 1.8) : 1;
+    bindTex(1, low.tex, U.uBloomTex);
+    gl.uniform1f(U.uBloomAmt, LOOK.glow * 0.5 / Math.max(1, down.length));
+    const boost = boom >= 0 ? 1 + 0.3 * Math.exp(-boom * 2) : 1;
     gl.uniform1f(U.uExposure, Math.pow(2, LOOK.ev) * boost);
     gl.uniform1f(U.uSeed, (frameNo % 64) * 7.31);
-    gl.uniform2f(U.uRes, canvas.width, canvas.height);
-    gl.uniform1f(U.uDpr, canvas.width / Math.max(1, canvas.clientWidth));
-    gl.uniform1f(U.uTime, reduceMotion ? t * 0.15 : t);
-    gl.uniform1f(U.uProg, prog);
-    gl.uniform1f(U.uBoom, boom);
+    gl.uniform1f(U.uFade, Math.min(1, Math.max(0, t / 1.2)));
+    const sh = boom >= 0 && boom < 2.5 && !reduceMotion ? 0.009 * Math.exp(-boom * 3.2) : 0;
+    gl.uniform2f(U.uShake,
+      sh * (Math.sin(boom * 61) + 0.5 * Math.sin(boom * 23)),
+      sh * (Math.cos(boom * 47) + 0.5 * Math.sin(boom * 31)));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    cur = 1 - cur;
     frameNo++;
 
     /* adaptive resolution for the ray tracer */

@@ -84,7 +84,7 @@ main {
   background: linear-gradient(to top, rgba(0, 0, 0, 0.75), transparent);
   pointer-events: none;
   opacity: 0;
-  transition: opacity 1.5s ease 0.6s;
+  transition: opacity 1.5s ease 1.6s;
 }
 
 .is-exploded .stage::before {
@@ -153,6 +153,8 @@ main {
   color: var(--text);
 }
 
+.is-charging .scroll-hint,
+.is-charging .skip,
 .is-exploded .scroll-hint,
 .is-exploded .skip {
   visibility: hidden;
@@ -180,7 +182,7 @@ main {
 }
 
 .is-exploded .hero__name {
-  animation: materialize 1.6s var(--ease-out) 0.7s both;
+  animation: materialize 1.8s var(--ease-out) 1.9s both;
 }
 
 /* ---------- Nav (pops in after explosion) ---------- */
@@ -200,7 +202,7 @@ main {
 
 .is-exploded .nav {
   visibility: visible;
-  animation: drop 1.1s var(--ease-out) 1.5s both;
+  animation: drop 1.1s var(--ease-out) 2.8s both;
 }
 
 .nav__mark {
