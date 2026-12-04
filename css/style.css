@@ -75,7 +75,7 @@ main {
   overflow: hidden;
 }
 
-/* Bottom fade so the words stay readable over the glow (after explosion) */
+/* Bottom fade so the words stay readable over the glow (after the landing) */
 .stage::before {
   content: "";
   position: absolute;
@@ -86,9 +86,22 @@ main {
   opacity: 0;
 }
 
-.is-exploded .stage::before {
+.is-landed .stage::before {
   opacity: 1;
-  animation: fade-in 1.5s ease 1.6s both;
+}
+
+/* Wide screens: the black hole sits right of the centre (see framing() in blackhole.js),
+   so the name takes the empty lower left corner, on the same margin as the nav. */
+@media (min-aspect-ratio: 5/4) {
+  .stage {
+    justify-content: flex-start;
+    padding: 0 clamp(16px, 4vw, 48px) 10vh;
+    text-align: left;
+  }
+
+  .hero__name {
+    transform-origin: 0 100%;
+  }
 }
 
 /* ---------- Scroll hint & skip (intro only) ---------- */
@@ -162,14 +175,16 @@ main {
   animation: none;
 }
 
-/* ---------- Hero text (pops in after explosion) ---------- */
+/* ---------- Hero text ----------
+   Hidden through the impact frames. It arrives in one cut, in the same frame as the
+   ray-traced black hole (.is-landed is set on the story clock by blackhole.js). */
 
 .hero__content {
   position: relative;
   visibility: hidden;
 }
 
-.is-exploded .hero__content {
+.is-landed .hero__content {
   visibility: visible;
 }
 
@@ -181,11 +196,11 @@ main {
   line-height: 1;
 }
 
-.is-exploded .hero__name {
-  animation: materialize 1.8s var(--ease-out) 1.9s both;
+.is-landed .hero__name {
+  animation: slam 0.5s var(--ease-out) both;
 }
 
-/* ---------- Nav (pops in after explosion) ---------- */
+/* ---------- Nav (follows the name in) ---------- */
 
 .nav {
   position: fixed;
@@ -200,9 +215,9 @@ main {
   visibility: hidden;
 }
 
-.is-exploded .nav {
+.is-landed .nav {
   visibility: visible;
-  animation: drop 1.1s var(--ease-out) 2.8s both;
+  animation: drop 0.45s var(--ease-out) 0.15s both;
 }
 
 .nav__mark {
@@ -247,12 +262,21 @@ main {
   to { top: 100%; }
 }
 
-@keyframes materialize {
-  from {
-    opacity: 0;
-    letter-spacing: 0.25em;
-    filter: blur(14px);
-    transform: scale(0.96);
+/* The name's own impact frame: no fade. It is there at once, oversized and in the flat
+   accent colour for two film frames, then cuts to its real colour and recoils into place. */
+@keyframes slam {
+  0% {
+    color: var(--accent);
+    transform: scale(1.14);
+    animation-timing-function: step-end;
+  }
+  16% {
+    color: var(--text);
+    transform: scale(1.05);
+  }
+  100% {
+    color: var(--text);
+    transform: none;
   }
 }
 
@@ -280,9 +304,8 @@ main {
 /* ---------- Reduced motion: no animated entrances ---------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .is-exploded .hero__name,
-  .is-exploded .nav,
-  .is-exploded .stage::before,
+  .is-landed .hero__name,
+  .is-landed .nav,
   .scroll-hint,
   .skip {
     animation: none;
