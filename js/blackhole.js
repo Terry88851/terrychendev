@@ -547,7 +547,10 @@ uniform vec2  uFocus;    // centre of the black hole on screen, in the units of 
 
 const vec3 INK    = vec3(0.010, 0.008, 0.007);
 const vec3 PAPER  = vec3(0.957, 0.929, 0.902);   // the text colour of the page
-const vec3 ACCENT = vec3(1.0, 0.478, 0.102);     // #ff7a1a
+// The accent, printed a shade lighter (#ff8a3a). Large flat fields of the page's own
+// #ff7a1a count as saturated red under the flash-safety rules (R/(R+G+B) = 0.83 in
+// linear light, the limit is 0.8); this one does not (0.77) and looks the same.
+const vec3 ACCENT = vec3(1.0, 0.541, 0.227);
 
 float hash12(vec2 p){
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
