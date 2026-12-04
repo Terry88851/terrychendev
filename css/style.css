@@ -179,26 +179,8 @@ main {
   line-height: 1;
 }
 
-.hero__tagline {
-  margin: 1.25rem 0 0;
-  font-size: clamp(0.72rem, 1.2vw, 0.9rem);
-  font-weight: 400;
-  letter-spacing: 0.32em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.hero__tagline .dot {
-  color: var(--accent);
-  margin: 0 0.6em;
-}
-
 .is-exploded .hero__name {
   animation: materialize 1.6s var(--ease-out) 0.7s both;
-}
-
-.is-exploded .hero__tagline {
-  animation: rise 1.2s var(--ease-out) 1.25s both;
 }
 
 /* ---------- Nav (pops in after explosion) ---------- */
@@ -272,13 +254,6 @@ main {
   }
 }
 
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-}
-
 @keyframes drop {
   from {
     opacity: 0;
@@ -304,7 +279,6 @@ main {
 
 @media (prefers-reduced-motion: reduce) {
   .is-exploded .hero__name,
-  .is-exploded .hero__tagline,
   .is-exploded .nav,
   .scroll-hint,
   .skip {
