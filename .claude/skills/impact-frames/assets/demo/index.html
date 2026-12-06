@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impact frames: minimal demo</title>
+<!--
+  The whole technique in one file: an ember, a hit, a star with a ring.
+
+    scene pass  ->  one texture  ->  last pass: the film grade, OR an impact frame
+
+  The last pass can throw the rendered picture away and show a flat drawing instead, in
+  three inks, cut in hard and held for a few film frames. Six of them: three of the hit
+  (they need no scene) and three of the subject (made from its real render, which is held
+  still underneath). Then a hard cut to the render itself, which lands with the title.
+
+  Serve this folder and open it, or look at single frames with ?t=<seconds after the hit>:
+    ?t=-0.3 wind-up   ?t=0.02 spark   ?t=0.08 burst   ?t=0.15 negative
+    ?t=0.23 pen       ?t=0.29 inked   ?t=0.35 painted ?t=0.41 landing   ?t=9 at rest
+-->
+<style>
+  :root { --text: #f4ede6; --accent: #ff7a1a; }
+  html, body {
+    margin: 0; height: 100%; background: #000; color: var(--text); overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  /* The title is not there until the landing and then it is there at once: visibility,
+     never opacity. An impact cut has no fades. */
+  .title {
+    position: fixed; left: 5vw; bottom: 10vh; margin: 0; visibility: hidden;
+    font-size: clamp(2.4rem, 9vw, 6.5rem); font-weight: 700; letter-spacing: -0.035em; line-height: 1;
+    transform-origin: 0 100%;
+  }
+  .is-landed .title { visibility: visible; animation: slam 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+
+  /* The title's own impact frame: oversized and in the flat accent for two film frames
+     (step-end: it does not blend into the next keyframe), then its real colour and a
+     short recoil into place. */
+  @keyframes slam {
+    0%   { color: var(--accent); transform: scale(1.12); animation-timing-function: step-end; }
+    16%  { color: var(--text);   transform: scale(1.05); }
+    100% { color: var(--text);   transform: none; }
+  }
+
+  .go {
+    position: fixed; right: 16px; bottom: 16px; padding: 10px 16px; cursor: pointer;
+    border: 1px solid rgba(244, 237, 230, 0.35); background: none; color: var(--text);
+    font: inherit; font-size: 0.75rem; letter-spacing: 0.2em; text-transform: uppercase;
+  }
+  .is-windup .go { visibility: hidden; }
+  .is-landed .go { visibility: visible; }
+
+  .no-webgl canvas { display: none; }
+  @media (prefers-reduced-motion: reduce) { .is-landed .title { animation: none; } }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-hidden="true"></canvas>
+<h1 class="title">Ignition</h1>
+<button class="go" type="button">Hit</button>
+
+<script>
+(() => {
+  'use strict';
+  const root = document.documentElement;
+  const canvas = document.getElementById('stage');
+  const go = document.querySelector('.go');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // ?t=0.23 renders one frozen frame, 0.23 s after the hit. The frame is a pure function
+  // of the story time, so any moment can be looked at and compared between builds.
+  const query = new URLSearchParams(location.search);
+  const frozen = query.has('t') ? parseFloat(query.get('t')) : null;
+
+  /* ---------- The cut list ----------
+     Story time in seconds, measured from the hit. Three rules keep every drawing on screen
+     for the time it was given, on any device:
+       1. Times, never counts of rendered frames: a 144 Hz display has other frames than a
+          60 Hz one, and a slow device has fewer.
+       2. The story clock advances by MAX_STEP per rendered frame at most, and every hold
+          is longer than that. So no drawing can fall between two frames: a slow device
+          plays the cut a little slower, it never skips a picture.
+       3. The list is written in sixtieths of a second and read LEAD ahead (a quarter of a
+          60 Hz frame). On a 60 or 120 Hz display every hold is then a whole number of
+          frames, and no frame ever falls exactly on a cut, where rounding would decide
+          whether a drawing gets three frames or four.
+     Key drawings get the long holds, in-betweens the short ones. */
+  const F = 1 / 60;
+  const MAX_STEP = 1 / 24;           // one film frame
+  const LEAD = F / 4;
+  const TWOS = 5 * F;                // two film frames: how long a picture stays "on twos"
+  const CUT = {
+    windup: 36 * F,                  // 0.60 s from the trigger to the hit; its last quarter is darkness
+    blast:  [0, 3 * F, 7 * F],       // the hit: spark (50 ms), burst (67 ms), the negative (83 ms)
+    reveal: [12 * F, 16 * F, 19 * F],// the subject: pen (67 ms), inked on the accent (50 ms), painted (83 ms)
+    land:   24 * F,                  // 0.40 s: hard cut to the render
+    twos:   4                        // its first pictures move on twos, then it runs free
+  };
+  const beat = (list, h) => { let i = 0; while (i + 1 < list.length && h >= list[i + 1]) i++; return i; };
+
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false });
+  const fallback = (err) => {
+    if (err) console.error(err);
+    root.classList.add('no-webgl', 'is-windup', 'is-hit', 'is-landed');
+  };
+  if (!gl) return fallback();
+
+  /* ---------- Shaders ---------- */
+  const VS = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  vUv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+  const HEAD = `#version 300 es
+precision highp float;
+#define PI 3.14159265
+float hash21(vec2 p){
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float vn2(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1, 0)), u.x),
+             mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), u.x), u.y);
+}
+`;
+
+  /* ----- The scene: whatever the page really shows. Here, two small procedural pictures. ----- */
+  const SCENE = HEAD + `
+out vec4 o;
+uniform vec2  uRes;
+uniform vec2  uFocus;    // where the subject sits, in the units of p
+uniform float uTime;     // the picture's own time, seconds
+uniform float uCharge;   // 0..1 through the wind-up; -1 = show the subject
+uniform float uZoom;     // size of the subject: its resting size times the recoil
+
+mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
+
+// Before the hit: a small breathing ember. The wind-up crushes it to a pin point, and the
+// last quarter of the wind-up is plain darkness: the beat that makes the first frame hit.
+vec3 ember(vec2 p, float c){
+  float d = max(length(p), 1e-4);
+  vec2 dir = p / d;
+  float s = mix(0.035, 0.004, smoothstep(0.0, 0.7, c)) * (1.0 + 0.06 * sin(uTime * 2.4));
+  vec3 col = vec3(1.0, 0.8, 0.55) * 2.5 * exp(-d * d / (s * s));
+  col += vec3(1.0, 0.4, 0.1) * 0.35 * exp(-d / (s * 3.0));
+  // light being pulled in along a few lanes, faster as it charges
+  float lane = pow(vn2(dir * 7.0 + 3.0), 4.0);
+  float dash = smoothstep(0.55, 0.9, vn2(vec2(log(d) * 5.0 + uTime * (1.2 + 6.0 * c), dot(dir, vec2(3.1, 5.3)))));
+  col += vec3(1.0, 0.55, 0.2) * lane * dash * 1.6 * smoothstep(s * 2.0, s * 6.0, d) * (1.0 - smoothstep(0.1, 0.55, d));
+  return col * (1.0 - smoothstep(0.55, 0.75, c));
+}
+
+// After it: a star with a ring, seen at a slant.
+vec3 subject(vec2 p, float t){
+  float d = length(p);
+  vec3 col = vec3(0.0);
+  vec2 g = p * 13.0, id = floor(g);
+  float h = hash21(id);
+  if (h > 0.9) {                                       // a few stars
+    vec2 c = 0.5 + 0.6 * (vec2(hash21(id + 7.0), hash21(id + 13.0)) - 0.5);
+    col += vec3(0.8, 0.86, 1.0) * 0.6 * (1.0 - smoothstep(0.0, 0.08, length(fract(g) - c)));
+  }
+  vec2 q = rot(-0.42) * p;                             // the ring: a circle seen at a slant
+  q.y *= 3.4;
+  float r = length(q), a = atan(q.y, q.x);
+  float band = smoothstep(0.26, 0.30, r) * (1.0 - smoothstep(0.50, 0.66, r));
+  vec2 turn = vec2(cos(a + t * 0.25), sin(a + t * 0.25));
+  float streak = 0.25 + 0.75 * smoothstep(0.25, 0.8, vn2(vec2(r * 46.0, 1.7) + turn * 2.5));
+  float near = 0.55 - 0.45 * sin(a);                   // the side towards us is the bright one
+  col += mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.82, 0.55), streak * near) * band * streak * (0.4 + 1.7 * near);
+  col += vec3(1.0, 0.9, 0.75) * 6.0 * exp(-d * d / 0.010);    // the star: white-hot core
+  col += vec3(1.0, 0.45, 0.12) * 0.9 * exp(-d / 0.07);        // and its glow
+  return col;
+}
+
+void main(){
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y) - uFocus;
+  vec3 c = uCharge >= 0.0 ? ember(p, uCharge) : subject(p / uZoom, uTime);
+  // soft clip, then a square root: the 8-bit target keeps its steps for the dark tones
+  o = vec4(sqrt(c / (1.0 + c)), 1.0);
+}`;
+
+  /* ----- Last pass: the film grade, or an impact frame -----
+     An impact frame replaces the graded picture for a few film frames. It skips exposure,
+     the tone curve and every blend on purpose: the jump between a flat drawing and the
+     smooth render is the effect. uCut is an integer; nothing here fades. */
+  const COMP = HEAD + `
+in vec2 vUv; out vec4 o;
+uniform sampler2D uScene;
+uniform vec2  uRes;
+uniform int   uCut;      // 0 = the render, 1-3 = drawings of the hit, 4-6 = drawings of the subject
+uniform vec2  uFocus;    // centre of the subject on screen, in the units of p
+uniform float uExposure; // pops on the landing frame
+uniform float uKick;     // 1..0 right after the landing: the lens is still taking the hit
+uniform vec2  uShake;    // camera shake after the landing
+uniform float uPunch;    // the shake punches in this much, so it never shows an edge
+uniform float uBars;     // letterbox: share of the frame height under each bar
+uniform float uSeed;     // grain
+
+// Three inks. Paper and ink are the page's own text and background colours.
+const vec3 INK    = vec3(0.010, 0.008, 0.007);
+const vec3 PAPER  = vec3(0.957, 0.929, 0.902);
+// The page's accent (#ff7a1a) printed a shade lighter (#ff8a3a). In linear light the
+// accent itself is a "saturated red" under the flash-safety rules (R/(R+G+B) = 0.83, the
+// limit is 0.8); this one is not (0.77) and reads the same in a flat field.
+const vec3 ACCENT = vec3(1.0, 0.541, 0.227);
+
+float hash12(vec2 p){
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 scene(vec2 uv){ vec3 s = texture(uScene, uv).rgb; return s * s; }   // undo the square root
+
+/* ----- The graded picture ----- */
+vec3 film(vec2 uv){
+  vec2 q = uv - 0.5;
+  vec3 c = scene(uv);
+  if (uKick > 0.004) {                                 // colour fringes while the lens rings
+    vec2 ca = q * 0.006 * uKick;
+    c.r = scene(uv - ca).r;
+    c.b = scene(uv + ca).b;
+  }
+  c *= uExposure;
+  c *= 1.0 - 0.6 * dot(q, q);                          // vignette
+  c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+  return c - 0.5 * c * pow(1.0 - c, vec3(4.0));        // a toe: the blacks stay black
+}
+
+/* ----- Impact frames: the brushes ----- */
+
+// Speed lines: one wedge of ink per angular bin, its tip pointing at the origin.
+//   keep  share of the bins that get a wedge     tip  how close the tips come
+//   fat   width at the frame edge, in bins       seed redraws the lot
+float wedges(vec2 p, float bins, float seed, float keep, float tip, float fat){
+  float d = length(p);
+  float k = (atan(p.y, p.x) / (2.0 * PI) + 0.5) * bins;
+  float id = mod(floor(k), bins);
+  if (hash21(vec2(id + 91.0, seed + 2.0)) > keep) return 0.0;
+  float w = abs(fract(k) - 0.5) * 2.0;                 // 0 on the axis of the wedge, 1 between two
+  float r0 = tip * (0.6 + 0.9 * hash21(vec2(id + 37.0, seed + 5.0)));
+  float grow = clamp((d - r0) / (1.25 - r0), 0.0, 1.0);
+  float fray = 0.7 + 0.6 * vn2(vec2(d * 26.0, id * 7.3 + seed));     // dry brush: the stroke frays
+  float hw = fat * (0.25 + 0.75 * hash21(vec2(id, seed))) * grow * fray;
+  float aa = bins / (PI * max(d, 1e-3) * min(uRes.x, uRes.y));       // one pixel, in bin units
+  return (1.0 - smoothstep(hw - aa, hw + aa, w)) * step(1e-4, grow);
+}
+
+// A spiky star around the origin: how far it reaches in the direction of p.
+float star(vec2 p, float bins, float seed, float r, float spike){
+  float k = (atan(p.y, p.x) / (2.0 * PI) + 0.5) * bins;
+  float id = mod(floor(k), bins);
+  float w = 1.0 - abs(fract(k) - 0.5) * 2.0;           // 1 on the axis of a spike
+  return r * (1.0 + spike * (0.25 + 0.75 * hash21(vec2(id, seed))) * w * w);
+}
+
+// Ink inside the radius R, with a brush edge instead of a clean one.
+float blot(vec2 p, float R){
+  float px = 1.0 / min(uRes.x, uRes.y);
+  float d = length(p) * (0.93 + 0.14 * vn2(p * 38.0));
+  return 1.0 - smoothstep(R - px, R + px, d);
+}
+
+// The rendered picture as ink: its luminance, with a threshold that wanders like a brush
+// edge (rough = 1: a dry brush, rough = 0: a pen). p is measured from the frame centre.
+float tone(vec2 p, float rough){
+  vec2 uv = p * min(uRes.x, uRes.y) / uRes + 0.5;
+  float l = dot(scene(uv), vec3(0.2126, 0.7152, 0.0722));
+  return l * (1.0 + rough * (0.6 * vn2(p * 36.0) + 0.3 * vn2(p * 120.0) - 0.45));
+}
+
+// A pen line where the tone crosses the level lv (t0 = the tone at p, wd = half its width).
+float contour(float t0, vec2 p, float wd, float lv){
+  float m = step(lv, t0);
+  float e = abs(step(lv, tone(p + vec2(wd, 0.0), 0.25)) - m);
+  e = max(e, abs(step(lv, tone(p - vec2(wd, 0.0), 0.25)) - m));
+  e = max(e, abs(step(lv, tone(p + vec2(0.0, wd), 0.25)) - m));
+  return max(e, abs(step(lv, tone(p - vec2(0.0, wd), 0.25)) - m));
+}
+
+/* ----- Impact frames: the six drawings -----
+   Two tone levels cut the render into three zones: nothing, the body (above SHAPE) and
+   the hottest part (above HOT). Tune them on frozen frames until each drawing reads. */
+const float SHAPE = 0.05;
+const float HOT   = 0.40;
+
+vec3 drawing(vec2 p){
+  float px = 1.0 / min(uRes.x, uRes.y);
+  vec2 f = p - uFocus;                                 // everything is drawn about the subject
+  vec3 col;
+  if (uCut == 1) {
+    // the pin point catches: black, one white spark, every line rushing in on it
+    col = INK;
+    col = mix(col, PAPER, wedges(f, 56.0, 1.0, 0.5, 0.2, 0.42));
+    col = mix(col, PAPER, blot(f, max(star(f, 8.0, 1.0, 0.03, 6.0), star(f, 13.0, 2.0, 0.026, 3.0))));
+  } else if (uCut == 2) {
+    // the burst: still black, the spark is now a white-hot blot with a skin in the accent.
+    // The speed lines are the ones of the frame before, blown back from the centre: lines
+    // that jumped to new places would flicker at the edges of the frame.
+    col = INK;
+    col = mix(col, PAPER, wedges(f, 56.0, 1.0, 0.5, 0.45, 0.42));
+    float R = max(star(f, 13.0, 7.0, 0.25, 1.5), star(f, 19.0, 8.0, 0.22, 1.2));
+    col = mix(col, ACCENT, blot(f, R * 1.2));
+    col = mix(col, PAPER, blot(f, R * 0.78));
+  } else if (uCut == 3) {
+    // the peak, as a negative: paper white, the blast is a blot of ink, bigger again
+    col = PAPER;
+    col = mix(col, ACCENT, wedges(f, 23.0, 3.0, 0.4, 0.42, 0.6));
+    col = mix(col, INK, wedges(f, 37.0, 2.0, 0.6, 0.34, 0.7));
+    float R = max(star(f, 11.0, 3.0, 0.21, 1.8), star(f, 17.0, 4.0, 0.18, 1.4));
+    col = mix(col, ACCENT, blot(f, R * 1.22));
+    col = mix(col, INK, blot(f, R));
+    col = mix(col, PAPER, blot(f, star(f, 7.0, 5.0, 0.035, 2.8)));
+  } else if (uCut == 4) {
+    // the subject exists, first as a pen drawing on paper: contours and hatching. It has
+    // the true silhouette of the render because it is made from it.
+    float wd = max(2.2 * px, 0.005);
+    float t0 = tone(p, 0.25);
+    float e = max(contour(t0, p, wd, SHAPE), contour(t0, p, wd, HOT));
+    float hatch = step(0.62, fract((p.x + p.y) * 46.0 + 0.6 * vn2(p * 9.0)));
+    col = PAPER;
+    col = mix(col, ACCENT, wedges(f, 23.0, 13.0, 0.35, 0.46, 0.3));
+    col = mix(col, INK, wedges(f, 43.0, 14.0, 0.55, 0.40, 0.3));
+    col = mix(col, PAPER, step(SHAPE, t0));              // the speed lines stop at the drawing
+    col = mix(col, INK, hatch * step(HOT, t0));
+    col = mix(col, INK, e);
+  } else if (uCut == 5) {
+    // then inked, on a ground of the accent: the body is solid ink, the hottest part is
+    // left as paper. Brightness is already on its way down from the paper frames.
+    float l = tone(p, 1.0);
+    col = ACCENT;
+    col = mix(col, INK, wedges(f, 43.0, 14.0, 0.55, 0.40, 0.6));
+    col = mix(col, INK, smoothstep(SHAPE, SHAPE * 1.2, l));
+    col = mix(col, PAPER, smoothstep(HOT * 0.92, HOT * 1.08, l));
+  } else {
+    // then painted, the positive: white-hot on black, the accent where it cools
+    float l = tone(p, 1.0);
+    col = INK;
+    col = mix(col, PAPER, wedges(f, 61.0, 15.0, 0.5, 0.5, 0.5));
+    col = mix(col, ACCENT, smoothstep(SHAPE, SHAPE * 1.2, l));
+    col = mix(col, PAPER, smoothstep(HOT * 0.92, HOT * 1.08, l));
+  }
+  return col;
+}
+
+void main(){
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y);
+  vec3 c = uCut == 0 ? film((vUv - 0.5) * uPunch + 0.5 + uShake) : drawing(p);
+  // film grain: strongest in the mid tones, a trace of it in the blacks as dither
+  float l = clamp(dot(c, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+  float g = hash12(gl_FragCoord.xy + uSeed) + hash12(gl_FragCoord.xy * 1.31 + uSeed + 17.0) - 1.0;
+  c += g * (0.006 + 0.07 * l * (1.0 - l));
+  c *= step(abs(vUv.y - 0.5), 0.5 - uBars);            // letterbox
+  o = vec4(c, 1.0);
+}`;
+
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader compile failed');
+    return s;
+  }
+  function program(vs, fsSrc) {
+    const p = gl.createProgram();
+    gl.attachShader(p, vs);
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'program link failed');
+    const u = {};
+    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+      const info = gl.getActiveUniform(p, i);
+      u[info.name] = gl.getUniformLocation(p, info.name);
+    }
+    return { p, u };
+  }
+  let pScene, pComp;
+  try {
+    const vs = compile(gl.VERTEX_SHADER, VS);
+    pScene = program(vs, SCENE);
+    pComp = program(vs, COMP);
+  } catch (err) {
+    return fallback(err);
+  }
+  gl.bindVertexArray(gl.createVertexArray());
+
+  /* ---------- The render target the drawings are made from ---------- */
+  let scene = null;
+  let held = { kind: '', at: NaN };    // which picture it holds right now
+  function rebuild() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    canvas.width = Math.max(2, Math.round(canvas.clientWidth * dpr));
+    canvas.height = Math.max(2, Math.round(canvas.clientHeight * dpr));
+    if (scene) { gl.deleteTexture(scene.tex); gl.deleteFramebuffer(scene.fbo); }
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, canvas.width, canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    scene = { tex, fbo, w: canvas.width, h: canvas.height };
+    held = { kind: '', at: NaN };      // a held picture went with the old target: draw it again
+  }
+
+  // Where the subject sits and how big it is, in the units of p (short side of the frame
+  // = 1). Wide frames get it right of the centre, which leaves the lower left to the title.
+  // The speed lines of every drawing converge on the same point.
+  function framing() {
+    const wide = Math.min(1, Math.max(0, (canvas.width / canvas.height - 1) / 0.6));
+    return { x: 0.24 * wide, y: 0.08 * wide, zoom: 0.62 + 0.26 * wide };
+  }
+
+  /* ---------- The story ---------- */
+  let story = null;                    // seconds since the trigger, on the story clock (null = idle)
+  let hit = false, landed = false;
+  function trigger() {
+    if (story !== null) return;
+    story = reduce ? CUT.windup + 60 : 0;            // reduced motion: straight to the picture at rest
+    root.classList.add('is-windup');
+  }
+  function reset() {
+    story = null;
+    hit = landed = false;
+    root.classList.remove('is-windup', 'is-hit', 'is-landed');
+    go.textContent = 'Hit';
+  }
+  // The classes are set on the story clock, in the same frame as the picture they belong
+  // to: the title is styled off .is-landed, so it lands in the frame the render cuts in.
+  function mark(h) {
+    if (h === null) return;
+    if (h >= 0 && !hit) { hit = true; root.classList.add('is-hit'); }
+    if (h >= CUT.land && !landed) { landed = true; root.classList.add('is-landed'); go.textContent = 'Again'; }
+  }
+  go.addEventListener('click', () => (landed ? reset() : trigger()));
+
+  function drawScene(kind, at, charge, t) {
+    const fr = framing();
+    // The recoil: 1 on the landing frame, one small rebound, then rest. The subject is at
+    // its resting place from its first frame on; the arrival is sold by the cut and by
+    // this, not by a move.
+    const tau = Math.max(0, at - CUT.land);
+    const recoil = Math.exp(-tau * 9) * Math.cos(tau * 14);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fbo);
+    gl.viewport(0, 0, scene.w, scene.h);
+    gl.useProgram(pScene.p);
+    gl.uniform2f(pScene.u.uRes, scene.w, scene.h);
+    gl.uniform2f(pScene.u.uFocus, fr.x, fr.y);
+    gl.uniform1f(pScene.u.uTime, kind === 'subject' ? at : t);
+    gl.uniform1f(pScene.u.uCharge, kind === 'subject' ? -1 : charge);
+    gl.uniform1f(pScene.u.uZoom, fr.zoom * (1 + 0.08 * recoil));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /* ---------- Frame loop ---------- */
+  let last = performance.now();
+  const start = last;
+  let raf = 0;
+  let resized = true;
+
+  function frame(now) {
+    if (frozen === null) raf = requestAnimationFrame(frame);
+    const rawDt = (now - last) / 1000;
+    last = now;
+    const t = frozen === null ? (now - start) / 1000 : 6;   // free-running time: idle motion, grain
+    if (resized) { resized = false; rebuild(); }
+
+    // The story clock. Never the wall clock: a stall, a slow device or a tab switch would
+    // carry the story straight past a 50 ms drawing.
+    if (story !== null && frozen === null && !reduce) story += Math.min(Math.max(rawDt, 0), MAX_STEP);
+    const h = frozen !== null ? frozen : story === null ? null : story - CUT.windup + LEAD;   // seconds after the hit
+    mark(h);
+
+    // What is on screen: the render (cut 0) or a drawing (1-6)? And which picture does the
+    // scene target have to hold for it?
+    let cut = 0, kind = 'intro', at = t;
+    if (h !== null && h >= CUT.land) {
+      // the render. Its first pictures move on twos: each is held for two film frames.
+      const n = Math.floor((h - CUT.land) / TWOS);
+      kind = 'subject'; at = n < CUT.twos ? CUT.land + n * TWOS : h;
+    } else if (h !== null && h >= 0) {
+      // the drawings. The subject is rendered once, as it is going to land, and held still
+      // underneath (hit-stop): the three reveal drawings are made from that one picture.
+      // It is rendered under the first, dark drawing of the hit, which does not need it:
+      // if the render is slow, the stall stretches a black frame, not a bright one.
+      kind = 'subject'; at = CUT.land;
+      cut = h >= CUT.reveal[0] ? 4 + beat(CUT.reveal, h) : 1 + beat(CUT.blast, h);
+    }
+    if (kind !== held.kind || at !== held.at) {
+      drawScene(kind, at, h === null ? 0 : Math.min(1, 1 + h / CUT.windup), t);
+      held = { kind, at };
+    }
+
+    // The last pass runs every frame, also while the scene is held: the drawings, the
+    // shake and the grain are made here.
+    const fr = framing();
+    // seconds since the landing, as the picture on screen knows it: while a picture is held
+    // on twos, its exposure and its shake hold still with it
+    const ta = cut === 0 && kind === 'subject' ? at - CUT.land : -1;
+    const sh = ta >= 0 ? 0.012 * Math.exp(-ta * 7) : 0;
+    const U = pComp.u;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(pComp.p);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, scene.tex);
+    gl.uniform1i(U.uScene, 0);
+    gl.uniform2f(U.uRes, canvas.width, canvas.height);
+    gl.uniform1i(U.uCut, cut);
+    gl.uniform2f(U.uFocus, fr.x, fr.y);
+    gl.uniform1f(U.uExposure, 1 + (ta >= 0 ? 0.3 * Math.exp(-ta / 0.09) : 0));   // the landing frame burns
+    gl.uniform1f(U.uKick, ta >= 0 ? Math.exp(-ta * 6) : 0);
+    gl.uniform2f(U.uShake, sh * Math.cos(ta * 26), sh * Math.sin(ta * 19 + 1));  // full amplitude on the landing frame
+    gl.uniform1f(U.uPunch, 1 - 2 * sh);
+    // letterbox: closes in during the wind-up, gone in one cut when the picture lands
+    const barMax = Math.min(0.125, Math.max(0, (1 - canvas.width / canvas.height / 2.39) / 2));
+    const bq = h === null ? 0 : Math.min(1, (h + CUT.windup) / (0.5 * CUT.windup));
+    gl.uniform1f(U.uBars, h !== null && h < CUT.land ? barMax * bq * bq * (3 - 2 * bq) : 0);
+    // grain: a new pattern per film frame; a held drawing keeps its own
+    const tick = cut > 0 ? 100 + cut : Math.floor(t * 24);
+    gl.uniform1f(U.uSeed, reduce ? 0 : (tick % 64) * 7.31);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  new ResizeObserver(() => {
+    resized = true;
+    if (frozen !== null) requestAnimationFrame(frame);
+  }).observe(canvas);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || frozen !== null) return;
+    last = performance.now();
+    // the request from before the tab was hidden is still pending: replace it, or every
+    // return to the tab leaves one more frame loop running
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(frame);
+  });
+
+  if (reduce && frozen === null) trigger();
+  if (frozen !== null) {
+    root.classList.add('is-windup');
+    mark(frozen);
+    // freeze the CSS animations at the same story time as the canvas
+    requestAnimationFrame(() => document.getAnimations().forEach((a) => {
+      a.pause();
+      a.currentTime = Math.max(0, frozen - CUT.land) * 1000;
+    }));
+  }
+  raf = requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

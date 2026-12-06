@@ -1,0 +1,80 @@
+--- a/js/blackhole.js
++++ b/js/blackhole.js
+@@ -145,6 +145,7 @@
+ uniform float uFlow;    // accumulated inward flow (integral of the pull speed)
+ uniform float uProg;    // 0..1 collapse, scroll driven
+ uniform float uCharge;  // 0..1 implosion, time driven
++uniform float uDie;     // 0..1 the last ember dying in the dark, after the implosion
+ uniform float uBlast;   // seconds since the fireball broke out (negative: not yet)
+ 
+ float fbm2(vec2 p) {
+@@ -228,8 +229,10 @@
+   s *= 1.0 + 0.05 * sin(uTime * 2.6);
+   s *= 1.0 - 0.94 * smoothstep(0.0, 0.8, c);
+ 
+-  // instability: builds up, then goes dead still right before the blast
+-  float shake = smoothstep(0.7, 1.0, e) * (1.0 + 2.5 * c) * (1.0 - smoothstep(0.6, 0.85, c));
++  // instability: builds up with the scroll and goes dead still when the implosion starts.
++  // (A tremble during the implosion flickers every bright line at 8 Hz, in the same
++  // second as the impact frames.)
++  float shake = smoothstep(0.7, 1.0, e) * (1.0 - smoothstep(0.0, 0.12, c));
+   p += shake * 0.006 * vec2(sin(uTime * 53.0), cos(uTime * 47.0)) * (0.5 + 0.5 * sin(uTime * 7.0));
+ 
+   float d = max(length(p), 1e-4);
+@@ -280,6 +283,11 @@
+   // the glowing rim and halo
+   float ring = exp(-pow((d - s * 1.12) / (s * 0.2 + 0.8 * px), 2.0));
+   col += vec3(1.0, 0.78, 0.5) * ring * (1.8 + 2.5 * ee) * (1.0 + 5.0 * c) * ember;
++  // the last ember outlives everything else: one point of light that shrinks and dies
++  // slowly in the dark. It only ever gets dimmer, so it is no flash anywhere.
++  float late = smoothstep(0.78, 0.88, c) * pow(1.0 - uDie, 2.5);
++  float er = max(0.0035 * (1.0 - 0.6 * uDie), 1.2 * px);
++  col += vec3(1.0, 0.78, 0.5) * exp(-pow(d / er, 2.0)) * 12.0 * late;
+   col += vec3(1.0, 0.42, 0.08) * exp(-(d - s) / (s * 1.4)) * (0.7 + ee) * ember;
+   col += vec3(1.0, 0.4, 0.08) * (s / d) * 0.12 * ember;
+ 
+@@ -762,7 +770,11 @@
+   const LOOK = { doppler: 0.5, temp: 4500, glow: 1, ev: 0, step: 0.06, maxSteps: 300 };
+   // Resting camera: close and rolled, so the disk runs diagonally through the frame.
+   const HOME = { yaw: 0.55, pitch: 0.105, dist: 16.5, roll: 0.23 };
+-  const IMPLODE = 0.9;             // seconds from the end of the scroll to the blast
++  const COLLAPSE = 0.9;            // seconds the implosion takes
++  const HOLD = 0.45;               // then one ember dies in the dark. The impact frames spend the
++                                   // flash allowance of the middle of the frame by themselves, so
++                                   // nothing may flicker there in the second that holds them.
++  const IMPLODE = COLLAPSE + HOLD; // seconds from the end of the scroll to the blast
+ 
+   /* The cut list: seconds after the detonation, on the story clock. The clock advances by
+      MAX_STEP per rendered frame at most and every hold is longer than that, so no drawing
+@@ -1019,10 +1031,12 @@
+        frame per rendered frame at most: a slow or stalling device plays the cut a little
+        slower instead of jumping over an impact frame. */
+     if (story !== null && !debug) story += Math.min(Math.max(rawDt, 0), MAX_STEP);
+-    let charge = 0, boom = -1;
++    let charge = 0, boom = -1, die = 0;
+     if (story !== null) {
+-      charge = Math.min(1, story / IMPLODE);
++      charge = Math.min(1, story / COLLAPSE);
+       boom = story - IMPLODE;
++      // the ember dies between the end of the collapse and the beat of darkness before the blast
++      die = Math.min(1, Math.max(0, (story - 0.8 * COLLAPSE) / (IMPLODE - 0.12 - 0.8 * COLLAPSE)));
+     }
+     if (debug) {
+       if (!isNaN(dbgCharge)) charge = dbgCharge;
+@@ -1094,6 +1108,7 @@
+         gl.uniform1f(U.uFlow, flow);
+         gl.uniform1f(U.uProg, prog);
+         gl.uniform1f(U.uCharge, charge);
++        gl.uniform1f(U.uDie, die);
+         gl.uniform1f(U.uBlast, kind === 2 ? at : -1);
+         gl.drawArrays(gl.TRIANGLES, 0, 3);
+       }
+@@ -1158,7 +1173,7 @@
+     // letterbox: 2.39:1 where the screen allows it, closing in during the implosion and
+     // gone, in one cut, when the black hole lands
+     const barMax = Math.min(0.125, Math.max(0, (1 - canvas.width / canvas.height / 2.39) / 2));
+-    const bq = Math.min(1, (boom >= 0 ? IMPLODE + boom : charge * IMPLODE) / BARS);
++    const bq = Math.min(1, (boom >= 0 ? IMPLODE + boom : charge * COLLAPSE) / BARS);
+     gl.uniform1f(U.uBars, boom < CUT.land ? barMax * bq * bq * (3 - 2 * bq) : 0);
+     // shake: a wobble after the landing that dies within a few drawings. It follows the
+     // time of the picture, not of the frame, so it moves on twos with it: every drawing
