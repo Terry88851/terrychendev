@@ -29,6 +29,12 @@ intro or the cut: the style is taken at the landing frame and glides after that.
 draws the landed black hole in the inks of the impact frames, live and on twos, so it is
 this technique used as a permanent look; it was measured for flashes like the cut.
 
+Later still, from a reference clip the owner sent: the disc is combed into threads,
+hair-fine strands along the orbit that curl where there is room, with a few loose ones
+drifting just above and below it (see "Threads in the disc" below). They comb in after
+the four drawings on twos, so the reveal drawings and the landing are the pictures that
+were approved, to the pixel.
+
 ## What the owner asked for
 
 In their words, in order:
@@ -66,6 +72,7 @@ All in `js/blackhole.js`. Line numbers drift; search for the names.
 | frozen frames | `?boom=S` (seconds after the hit: any picture of the cut), `?charge=0..1` (implosion), `?prog=0..1` (scroll), `?still=S` (the idle page), `?ldr` (8-bit targets) |
 | title and navigation | `css/style.css`: `.is-landed .hero__name { animation: slam ... }`, `@keyframes slam`, `@keyframes drop`, the `prefers-reduced-motion` block |
 | styles of the landed black hole | `STYLES`, `BASE`, `look`, `goal`, `glide()`, the picker at the end of the file (`.styles` in the CSS); uniforms `uGk`, `uPal`, `uCold`, `uMid`, `uHot` (trace) and `uHalo`, `uStreak`, `uCA`, `uMap`, `uInk`, `uScan` (last pass: `thermal()`, `inked()`); `?style=<id>` |
+| threads in the disc | `threads()`, `loose()`, `wisps()`, `footprint()` in the trace shader; uniform `uStrands` (0 until 0.35 s after the landing, then combs in over 1.25 s, in `drawTrace`); `strands` in `BASE` |
 
 The page's own accent is `--accent: #ff7a1a`; the drawings print it as `ACCENT`
 (`#ff8a3a`), see "Saturated red" in `safety-and-checks.md`.
@@ -336,6 +343,54 @@ approved the simpler page. For the record, as options:
 
 The demo has the accents, the meeting clusters, the stronger landing, the early render
 and the held grain; use it as the reference when building any of these here.
+
+## Threads in the disc
+
+The owner sent a screen recording of an icy black hole and asked for "those little string
+like effects" on the ring. In it: hair-fine striations combed along the lensed arc,
+bright curly tendrils on the near side, and a few loose strings drifting in the dark.
+All three are in the trace shader, for every style (the style's ramp colours them):
+
+- **Threads** (`threads()`): the gas gathered into strands, darker between them, so the
+  disc keeps its brightness on average and only gains contrast. Each strand is one tooth
+  of a cosine comb laid across the flow on a radius bent by slow noise; where the bend
+  folds back it curls. Two combs: 0.59 r_s and 0.24 r_s apart.
+- **Loose strands** (`wisps()`): rare lit stretches of a sparse comb on the planes
+  y = +-0.8, tested like the disc in the integration loop. They orbit with the gas and
+  come and go with its two cross-faded phases.
+- Both turn in the gas's two cross-faded phases. The threads are crossed about their
+  average (like the gas noise), so they never thin out or crowd mid-fade.
+
+**Detail by the true footprint.** The first try aliased: where the disc is seen edge on
+in front of the shadow, and in the thin ring the lens wraps under it, the strands were
+finer than a pixel and broke into a stippled moire. The fix is to fade each comb, and
+the curls (which crowd the teeth up to 3.5 times closer), by how much radius one pixel
+spans at the hit (`footprint()`), without screen-space derivatives, which are unusable
+inside the integration loop. The estimate was calibrated against the truth: a debug
+copy wrote the radius of the first hit and the estimate into the scene, the last pass
+wrote the scene out raw, and `dFdx`/`dFdy` of the radius in `main()` gave the real
+footprint per pixel. Findings, at 960 x 540:
+
+- pixel angle times ray length over the grazing sine (the obvious estimate) was 2 to 7
+  times too big on the sides of the disc, where the radius runs across the view;
+- weighting the stretch by the angle between the radius and the ray brought it to 0.7
+  to 1.0 of the truth for straight rays;
+- rays the hole had turned were squeezed about twice as hard again, a clean function of
+  the turn (`1 - dot(rd, dn)`), hence the `1 + smoothstep(0.1, 0.5, turn)`;
+- the far side seen over the hole spans 0.10 to 0.19 r_s per pixel, which is why the
+  coarse comb is 0.59 r_s: 3 to 6 pixels apart there.
+
+Any fine procedural detail on the disc should go through `footprint()`.
+
+**Measured.** Every picture of the cut (the three blast drawings, the white-out, R1 to
+R3, the landing and the four drawings on twos, in Gargantua, Glacier and Ink) is the
+same to the pixel as before the threads. Flashes, from just after the twos (H+0.85, so
+the comb-in is included) to H+6.0, at 480 x 270, every style PASS. The worst spot is
+one 5 px cell on the top of the photon ring (3 flashes a second before the threads,
+7 with them in Gargantua: their average glow brightens the ring a little). That is
+0.02% of the frame, and the worst field 0.2% / 0.4%. Ink, the busiest: worst spot 4 on
+0.14%, fields 1.0% / 1.9%. Nothing in blocks of a sixteenth of the width, nothing red,
+no whole-frame flash.
 
 ## Working on it
 

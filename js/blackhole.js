@@ -30,7 +30,10 @@
  *      a few tenths of a second. The first drawings move on twos.
  *   6. Gargantua   — ray-traced Schwarzschild black hole with a blackbody
  *      disk, relativistic Doppler beaming and temporal accumulation, seen
- *      through a film grade (halation, lens streak, grain).
+ *      through a film grade (halation, lens streak, grain). Once the
+ *      drawings on twos are over, the gas combs out into threads: strands
+ *      along the orbit that curl where there are pixels enough to draw it,
+ *      and a few loose ones drifting just off the disk (threads(), wisps()).
  *   7. Styles      — once it has landed, a picker restyles it (STYLES below):
  *      Gargantua (as filmed), Glacier, Doppler, Neon, Thermal and Ink. The
  *      intro always plays in amber; a switch glides, it never cuts.
@@ -314,6 +317,7 @@ uniform float uPal;      // 0 = blackbody colours, 1 = the style's own ramp (see
 uniform vec3 uCold;      // the ramp: cool gas ...
 uniform vec3 uMid;       // ... warm gas ...
 uniform vec3 uHot;       // ... the hottest
+uniform float uStrands;  // 0..1 the gas combed out into threads (see threads(); 0 until after the landing)
 uniform float uStep;
 uniform int uMaxSteps;
 uniform float uPix;
@@ -407,16 +411,70 @@ float diskNoise(float r, float ang, float seed){
   return f / 0.96875;
 }
 
-vec4 disk(vec3 p, vec3 rd){
-  float r = length(p.xz);
-  if (r < RIN || r > ROUT) return vec4(0.0);
+/* Threads: hair-fine strands that the shear combs the gas into. Each is one tooth of a
+   comb laid across the flow, on a radius that slow noise bends, so the threads wander and
+   bunch; where the bend folds back on itself they curl over into loops. Each thread is lit
+   along stretches of its orbit only, some brighter than their neighbours. The dark between
+   two teeth is exactly 0, so a thread can take its id from floor() without a seam.
+   There are two combs: coarse threads 0.59 r_s apart, and fine ones 0.24 apart between
+   them. foot is how much radius one pixel spans here (see footprint()): each comb, and the
+   curls that crowd the teeth together, fade out where the pixels could not draw them and
+   would only alias. Returns the threads' brightness minus its average, so a faded comb
+   leaves the light where it was. */
+float threads(float r, float ang, float seed, float foot){
+  vec2 q = vec2(cos(ang), sin(ang)) * sqrt(r);
+  float bend = vnoise(vec3(r * 0.8 + seed + 4.1, q * 1.4)) - 0.5;
+  float roll = 1.0 - smoothstep(0.02, 0.05, foot);
+  if (roll > 0.0) {
+    float curly = smoothstep(0.45, 0.8, vnoise(vec3(r * 0.35 + seed, q * 0.8)));
+    bend += roll * (0.1 + 0.6 * curly) * (vnoise(vec3(r * 2.4 + seed + 8.7, q * 3.4)) - 0.5) / 0.9;
+  }
+  float rb = r + 0.9 * bend;
 
-  // Relativistic Doppler + gravitational redshift of the orbiting gas.
+  float u = 1.7 * rb, id = floor(u + 0.5);
+  float tooth = 0.5 + 0.5 * cos(6.2831853 * u);
+  float lit = smoothstep(0.35, 0.7, vnoise(vec3(id * 3.17 + seed, q)));
+  float s = (tooth * tooth * lit * (0.4 + 0.6 * hash13(vec3(id, seed, 7.0))) - 0.1226)
+          * (1.0 - smoothstep(0.147, 0.27, foot));
+
+  float fine = 1.0 - smoothstep(0.061, 0.11, foot);
+  if (fine > 0.0) {
+    u = 4.1 * rb + 0.37; id = floor(u + 0.5);
+    tooth = 0.5 + 0.5 * cos(6.2831853 * u);
+    tooth *= tooth;
+    lit = smoothstep(0.45, 0.75, vnoise(vec3(id * 2.31 + seed + 50.0, q * 1.6)));
+    s += 0.6 * fine * (tooth * tooth * lit * (0.4 + 0.6 * hash13(vec3(id, seed + 3.0, 5.0))) - 0.0602);
+  }
+  return s;
+}
+
+// colour: the blackbody of the gas, seen through the Doppler shift g (uGk > 1 makes the
+// shift louder than physics), or the style's own ramp, walked by the same heat
+vec3 gasTint(float Tl, float flux, float g, float heat){
+  float gc = uGk == 1.0 ? g : pow(g, uGk);
+  vec3 tint = blackbody(Tl * gc * heat);
+  if (uPal > 0.0) {
+    float h = clamp((pow(flux, 0.25) * gc * heat - 0.4) / 0.85, 0.0, 1.0);
+    vec3 ramp = h < 0.5 ? mix(uCold, uMid, h * 2.0) : mix(uMid, uHot, h * 2.0 - 1.0);
+    tint = mix(tint, ramp, uPal);
+  }
+  return tint;
+}
+
+// Relativistic Doppler + gravitational redshift of gas orbiting at radius r.
+float shift(vec3 p, vec3 rd, float r){
   vec3 vel = vec3(p.z, 0.0, -p.x) / r;
   float beta = sqrt(0.5 / (r - 1.0));
   float gam = inversesqrt(1.0 - beta * beta);
   float g = sqrt(1.0 - 1.0 / r) / (gam * (1.0 - beta * dot(vel, -rd)));
-  g = mix(1.0, g, uDoppler);
+  return mix(1.0, g, uDoppler);
+}
+
+vec4 disk(vec3 p, vec3 rd, float foot){
+  float r = length(p.xz);
+  if (r < RIN || r > ROUT) return vec4(0.0);
+
+  float g = shift(p, rd, r);
   float g2 = g * g;
 
   float phi = atan(p.z, p.x);
@@ -444,16 +502,74 @@ vec4 disk(vec3 p, vec3 rd){
   float Tl = uTemp * pow(flux, 0.25);
   float I = pow(flux, 0.7) * g2 * g2 * tex * 2.0;
 
-  // colour: the blackbody of the gas, seen through the Doppler shift (uGk > 1 makes the
-  // shift louder than physics), or the style's own ramp, walked by the same heat
-  float gc = uGk == 1.0 ? g : pow(g, uGk);
-  vec3 tint = blackbody(Tl * gc);
-  if (uPal > 0.0) {
-    float h = clamp((pow(flux, 0.25) * gc - 0.4) / 0.85, 0.0, 1.0);
-    vec3 ramp = h < 0.5 ? mix(uCold, uMid, h * 2.0) : mix(uMid, uHot, h * 2.0 - 1.0);
-    tint = mix(tint, ramp, uPal);
+  // threads: the gas gathered into them, darker between, plus a little light of their own
+  // that reaches past the glow at the outer edge. They turn in the same two cross-faded
+  // phases as the gas (crossed about their average, so they never fade or crowd), and
+  // glow a little hotter than the gas around them.
+  float th = 0.0, heat = 1.0;
+  if (uStrands > 0.0) {
+    const float M = 0.1226;                     // the coarse comb's average
+    float dev = 0.0;
+    if (foot < 0.27) {
+      float sa = threads(r, phi + om * (ta + 26.0), 0.0, foot);
+      float sb = threads(r, phi + om * (tb + 26.0) + 2.1, 31.7, foot);
+      dev = (sa * wa + sb * wb) / sqrt(wa * wa + wb * wb);
+    }
+    th = uStrands * max(0.0, M + dev);
+    I *= 1.0 + 0.5 * uStrands * dev / M;
+    heat = 1.0 + 0.25 * min(th, 1.0);
   }
-  return vec4(tint * I * alpha, alpha);
+
+  vec3 tint = gasTint(Tl, flux, g, heat);
+  vec3 c = tint * I * alpha;
+  if (uStrands > 0.0) {
+    c += tint * pow(flux, 0.45) * g2 * g2 * th * inner * smoothstep(ROUT, ROUT - 3.0, r) * 0.5;
+    alpha += (1.0 - alpha) * clamp(0.4 * th, 0.0, 1.0);
+  }
+  return vec4(c, alpha);
+}
+
+/* Loose strands: a few threads lifted off the disk, orbiting with the gas a little above
+   and below it (on the planes y = +-WISP). Seen from here they drift just off the disk, in
+   front of the hole and past the edges of the ring. Mostly empty: only rare stretches of rare threads are
+   lit, and each comes and goes over the cross-fade of the two phases (about 9 s). */
+const float WISP = 0.8;
+float loose(float r, float ang, float seed){
+  vec2 q = vec2(cos(ang), sin(ang)) * sqrt(r);
+  float bend = vnoise(vec3(r * 0.7 + seed, q * 1.6)) - 0.5;
+  float u = 1.4 * (r + 1.6 * bend), id = floor(u + 0.5);
+  float tooth = 0.5 + 0.5 * cos(6.2831853 * u);
+  tooth *= tooth;
+  return tooth * tooth * smoothstep(0.64, 0.84, vnoise(vec3(id * 5.3 + seed, q * 0.9)));
+}
+vec3 wisps(vec3 p, vec3 rd, float foot, float side){
+  float r = length(p.xz);
+  if (r < 3.6 || r > 10.0 || foot > 0.2) return vec3(0.0);
+  float phi = atan(p.z, p.x) + side * 2.6;
+  float om = sqrt(0.5 / (r * r * r));
+  const float T = 48.0;
+  float ta = mod(uTime, T), tb = mod(uTime + 0.5 * T, T);
+  float wa = 1.0 - abs(2.0 * ta / T - 1.0);
+  float s = loose(r, phi + om * (ta + 26.0), 11.0 + side * 7.0) * wa
+          + loose(r, phi + om * (tb + 26.0) + 2.1, 43.0 + side * 7.0) * (1.0 - wa);
+  s *= (1.0 - smoothstep(0.1, 0.2, foot)) * smoothstep(3.6, 4.6, r) * smoothstep(10.0, 7.5, r);
+  if (s <= 0.0) return vec3(0.0);
+  float g = shift(p, rd, r), g2 = g * g;
+  float x = RIN / r;
+  float flux = x * x * x * (1.0 - sqrt(x)) / 0.05665;
+  return gasTint(uTemp * pow(flux, 0.25), flux, g, 1.2) * pow(flux, 0.45) * g2 * g2 * s * uStrands;
+}
+
+// How much radius one pixel spans where a ray (sent out along rd, now heading dn after a
+// length l) meets a level plane at p, for the threads: the pixel's angle times l, stretched
+// where the ray grazes the plane along the radius. The lens squeezes images more than
+// that: up to twice for rays the hole has turned (measured against the true footprint),
+// and far more again (squeeze) for images that wrapped round it.
+float footprint(vec3 p, vec3 dn, float l, vec3 rd, float squeeze){
+  vec2 e1 = normalize(dn.xz + 1e-6);
+  float c1 = dot(p.xz, e1) / max(length(p.xz), 1e-3);
+  return l * uPix * squeeze * (1.0 + smoothstep(0.1, 0.5, 1.0 - dot(rd, dn)))
+       * sqrt(1.0 + c1 * c1 * (1.0 / max(dn.y * dn.y, 1e-4) - 1.0));
 }
 
 /* ----- Geodesic integration -----
@@ -471,17 +587,36 @@ vec3 trace(vec3 ro, vec3 rd){
   vec3 col = vec3(0.0);
   float trans = 1.0;
   bool escaped = false;
+  float len = 0.0, squeeze = 1.0;
 
   for (int i = 0; i < uMaxSteps; i++) {
     float dt = uStep * sqrt(r2);
     vec3 vh = v + a * (0.5 * dt);
     vec3 xn = x + vh * dt;
-    if (x.y * xn.y < 0.0) {
-      float f = x.y / (x.y - xn.y);
-      vec4 d = disk(mix(x, xn, f), normalize(vh));
+    // the loose strands on the planes y = +-WISP; the ones the disk hides (crossed after it
+    // within this step) wait until the disk has been laid
+    vec3 late = vec3(0.0);
+    float fd = x.y * xn.y < 0.0 ? x.y / (x.y - xn.y) : 2.0;
+    if (uStrands > 0.0) {
+      for (float sd = -1.0; sd < 2.0; sd += 2.0) {
+        float hy = sd * WISP;
+        if ((x.y - hy) * (xn.y - hy) < 0.0) {
+          float f = (x.y - hy) / (x.y - xn.y);
+          vec3 ph = mix(x, xn, f), dn = normalize(vh);
+          vec3 w = wisps(ph, dn, footprint(ph, dn, len + f * dt, rd, squeeze), sd);
+          if (f < fd) col += trans * w; else late += w;
+        }
+      }
+    }
+    if (fd < 2.0) {
+      vec3 ph = mix(x, xn, fd), dn = normalize(vh);
+      vec4 d = disk(ph, dn, footprint(ph, dn, len + fd * dt, rd, squeeze));
       col += trans * d.rgb;
       trans *= 1.0 - d.a;
+      squeeze *= 4.0;
     }
+    col += trans * late;
+    len += dt;
     x = xn;
     r2 = dot(x, x);
     if (r2 < 1.0) break;                       // crossed the event horizon
@@ -859,6 +994,7 @@ void main(){
        glow, ev         bloom amount, exposure in stops
        ca               lens fringes at rest
        map, ink, scan   heat camera, living drawing (moves on twos), scanlines
+       strands          how much of the gas is combed out into threads
      ?style=<id> lands in that style (also in frozen frames: ?boom=9&style=glacier). */
   const BASE = {
     temp: LOOK.temp, doppler: LOOK.doppler, gk: 1, pal: 0,
@@ -866,7 +1002,7 @@ void main(){
     // from the same colours, so the brightness only ever moves one way during a switch
     cold: [1.0, 0.22, 0.03], mid: [1.0, 0.58, 0.32], hot: [1.0, 0.86, 0.75],
     halo: [1.0, 0.40, 0.14], streak: [1.0, 0.70, 0.45], glow: LOOK.glow, ev: LOOK.ev,
-    ca: 0, map: 0, ink: 0, scan: 0
+    ca: 0, map: 0, ink: 0, scan: 0, strands: 1
   };
   const STYLES = [
     { id: 'gargantua', name: 'Gargantua', note: 'amber, as filmed', accent: '#ff7a1a', v: {},
@@ -1134,6 +1270,10 @@ void main(){
     gl.uniform3fv(U.uCold, look.cold);
     gl.uniform3fv(U.uMid, look.mid);
     gl.uniform3fv(U.uHot, look.hot);
+    // the threads comb out of the gas once the landing has settled: the reveal drawings,
+    // made of the picture at the landing, never have them
+    const comb = Math.min(1, Math.max(0, (tau - 0.35) / 1.25));
+    gl.uniform1f(U.uStrands, look.strands * comb * comb * (3 - 2 * comb));
     gl.uniform1f(U.uStep, LOOK.step);
     gl.uniform1i(U.uMaxSteps, LOOK.maxSteps);
     gl.uniform1f(U.uPix, 2 * tanHalf / fr.den);
