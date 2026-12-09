@@ -31,6 +31,9 @@
  *   6. Gargantua   — ray-traced Schwarzschild black hole with a blackbody
  *      disk, relativistic Doppler beaming and temporal accumulation, seen
  *      through a film grade (halation, lens streak, grain).
+ *   7. Styles      — once it has landed, a picker restyles it (STYLES below):
+ *      Gargantua (as filmed), Glacier, Doppler, Neon, Thermal and Ink. The
+ *      intro always plays in amber; a switch glides, it never cuts.
  *
  * Everything after the trigger runs on a story clock that advances by at
  * most one film frame (1/24 s) per rendered frame, and every impact frame is
@@ -45,6 +48,8 @@
  *                  (0.28 = the black hole as a drawing, 0.46 = the landing,
  *                  ?boom=9 = settled)
  *   ?still=6       time (seconds) to freeze at; combine with the above
+ *   ?style=ink     land in that style (works live too): gargantua, glacier,
+ *                  doppler, neon, thermal, ink
  *   ?ldr           force the 8-bit render-target path (works live too)
  */
 (() => {
@@ -304,6 +309,11 @@ uniform float uTanHalf;
 uniform float uTime;
 uniform float uDoppler;
 uniform float uTemp;
+uniform float uGk;       // how hard the Doppler shift tints the gas: 1 = as physics has it
+uniform float uPal;      // 0 = blackbody colours, 1 = the style's own ramp (see STYLES)
+uniform vec3 uCold;      // the ramp: cool gas ...
+uniform vec3 uMid;       // ... warm gas ...
+uniform vec3 uHot;       // ... the hottest
 uniform float uStep;
 uniform int uMaxSteps;
 uniform float uPix;
@@ -434,7 +444,16 @@ vec4 disk(vec3 p, vec3 rd){
   float Tl = uTemp * pow(flux, 0.25);
   float I = pow(flux, 0.7) * g2 * g2 * tex * 2.0;
 
-  return vec4(blackbody(Tl * g) * I * alpha, alpha);
+  // colour: the blackbody of the gas, seen through the Doppler shift (uGk > 1 makes the
+  // shift louder than physics), or the style's own ramp, walked by the same heat
+  float gc = uGk == 1.0 ? g : pow(g, uGk);
+  vec3 tint = blackbody(Tl * gc);
+  if (uPal > 0.0) {
+    float h = clamp((pow(flux, 0.25) * gc - 0.4) / 0.85, 0.0, 1.0);
+    vec3 ramp = h < 0.5 ? mix(uCold, uMid, h * 2.0) : mix(uMid, uHot, h * 2.0 - 1.0);
+    tint = mix(tint, ramp, uPal);
+  }
+  return vec4(tint * I * alpha, alpha);
 }
 
 /* ----- Geodesic integration -----
@@ -544,6 +563,13 @@ uniform float uBars;     // letterbox: share of the frame height under each bar
 uniform float uKick;     // 1..0 right after the landing: the lens is still taking the hit
 uniform int   uCut;      // 0 = the render, 1-3 = the detonation drawings, 4-6 = the reveal drawings
 uniform vec2  uFocus;    // centre of the black hole on screen, in the units of p below
+// the style of the landed black hole (see STYLES)
+uniform vec3  uHalo;     // colour of the halation
+uniform vec3  uStreak;   // colour of the lens streak
+uniform float uCA;       // chromatic aberration at rest
+uniform float uMap;      // 0..1 heat camera: false colour by brightness
+uniform float uInk;      // 0..1 the black hole as a living drawing, in the inks of the impact frames
+uniform float uScan;     // 0..1 scanlines
 
 const vec3 INK    = vec3(0.010, 0.008, 0.007);
 const vec3 PAPER  = vec3(0.957, 0.929, 0.902);   // the text colour of the page
@@ -565,15 +591,16 @@ vec3 aces(vec3 x){
 vec3 film(vec2 uv){
   vec2 q = uv - 0.5;
   vec3 c = dec(texture(uScene, uv).rgb);
-  if (uKick > 0.004) {
-    // chromatic aberration, only while the lens is taking the hit
-    vec2 ca = q * 0.012 * uKick;
+  float ab = max(uKick, uCA);
+  if (ab > 0.004) {
+    // chromatic aberration while the lens is taking the hit (and in some styles, always)
+    vec2 ca = q * 0.012 * ab;
     c.r = dec(texture(uScene, uv - ca).rgb).r;
     c.b = dec(texture(uScene, uv + ca).rgb).b;
   }
   c += dec(texture(uBloomTex, uv).rgb) * uBloomAmt;
   // halation: the wide glow comes back through the film base red-orange
-  c += dec(texture(uGlowTex, uv).rgb) * uGlowAmt * vec3(1.0, 0.40, 0.14) * 0.14;
+  c += dec(texture(uGlowTex, uv).rgb) * uGlowAmt * uHalo * 0.14;
   // anamorphic streak: the same glow smeared sideways (it stays level when the camera
   // rolls). The taps are a texel and a half apart, so the smear has no gaps.
   vec3 streak = vec3(0.0);
@@ -583,7 +610,7 @@ vec3 film(vec2 uv){
     streak += (dec(texture(uGlowTex, uv + vec2(x, 0.0)).rgb) +
                dec(texture(uGlowTex, uv - vec2(x, 0.0)).rgb)) * (1.0 - float(i) / 7.0);
   }
-  c += streak * uGlowAmt * vec3(1.0, 0.70, 0.45) * (0.035 + 0.03 * uKick);
+  c += streak * uGlowAmt * uStreak * (0.035 + 0.03 * uKick);
   c *= uExposure;
   c *= 1.0 - 0.62 * dot(q, q);                     // vignette
   c = pow(aces(c), vec3(1.0 / 2.2));
@@ -707,9 +734,49 @@ vec3 drawing(vec2 p){
   return col;
 }
 
+/* ----- Styles of the landed black hole ----- */
+
+// A heat camera: false colour by brightness, with a hint of the bands (isotherms) of one.
+vec3 thermal(float l){
+  l = clamp(l, 0.0, 1.0);
+  l = mix(l, (floor(l * 14.0) + 0.5) / 14.0, 0.35);
+  vec3 k[8] = vec3[8](vec3(0.00, 0.00, 0.02), vec3(0.06, 0.02, 0.32), vec3(0.00, 0.33, 0.86),
+                      vec3(0.00, 0.78, 0.74), vec3(0.38, 0.90, 0.20), vec3(1.00, 0.84, 0.10),
+                      vec3(1.00, 0.30, 0.06), vec3(1.00, 1.00, 1.00));
+  float x = l * 7.0;
+  int i = int(min(floor(x), 6.0));
+  return mix(k[i], k[i + 1], x - float(i));
+}
+
+// The black hole as a drawing that never stops: the inks of the impact frames, painted
+// on black, outlined with a pen, hatched in the cooler gas, in a manga panel of speed
+// lines. The lines and the hatching are fixed to the screen; only the gas moves.
+vec3 inked(vec2 p){
+  float px = 1.0 / min(uRes.x, uRes.y);
+  vec2 f = p - uFocus;
+  float l = tone(p, 1.0);
+  float t0 = tone(p, 0.25);
+  float wd = max(1.5 * px, 0.003);
+  vec3 col = INK;
+  col = mix(col, vec3(0.13, 0.12, 0.115), wedges(f, 61.0, 15.0, 0.5, 0.62, 0.22));
+  col = mix(col, ACCENT, smoothstep(0.045, 0.055, l));
+  float hatch = step(0.62, fract((p.x - p.y) * 64.0 + 0.6 * vn2(p * 9.0)));
+  col = mix(col, INK, hatch * step(0.05, l) * (1.0 - step(0.13, l)));
+  col = mix(col, PAPER, smoothstep(0.30, 0.36, l));
+  col = mix(col, INK, max(contour(t0, p, wd, 0.05), contour(t0, p, wd, 0.33)));
+  return col;
+}
+
 void main(){
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y);
-  vec3 c = uCut == 0 ? film(vUv + uShake) : drawing(p);
+  vec3 c;
+  if (uCut != 0) c = drawing(p);
+  else {
+    c = film(vUv + uShake);
+    if (uMap > 0.0) c = mix(c, thermal(dot(c, vec3(0.2126, 0.7152, 0.0722))), uMap);
+    if (uInk > 0.0) c = mix(c, inked(p + uShake * uRes / min(uRes.x, uRes.y)), uInk);
+    if (uScan > 0.0) c *= 1.0 - uScan * 0.45 * step(2.0, mod(gl_FragCoord.y, 3.0));
+  }
   c *= uFade;
   // film grain: strongest in the mid tones, a trace of it left in the blacks as dither
   float l = clamp(dot(c, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
@@ -779,6 +846,76 @@ void main(){
   const BARS = 0.45;               // seconds the letterbox bars take to close in after the trigger
   const beat = (list, b) => { let i = 0; while (i + 1 < list.length && b >= list[i + 1]) i++; return i; };
   let autoScale = 1.0;
+
+  /* ---------- Styles of the landed black hole ----------
+     The intro always plays in the signature amber. Once the black hole has landed, a
+     picker under the nav changes how it looks. A style is only a set of numbers, so a
+     switch glides from one to the next in about half a second: no cut, because a style
+     switch must never become a flash, however fast someone clicks.
+       temp, doppler    the gas: blackbody temperature, share of the physical Doppler shift
+       gk               how hard the Doppler shift tints the gas (1 = physics)
+       pal, cold..hot   0..1 the style's own colour ramp instead of the blackbody
+       halo, streak     colours of the halation and of the lens streak
+       glow, ev         bloom amount, exposure in stops
+       ca               lens fringes at rest
+       map, ink, scan   heat camera, living drawing (moves on twos), scanlines
+     ?style=<id> lands in that style (also in frozen frames: ?boom=9&style=glacier). */
+  const BASE = {
+    temp: LOOK.temp, doppler: LOOK.doppler, gk: 1, pal: 0,
+    // the ramp the blackbody walks at this temperature: a glide into a ramp style starts
+    // from the same colours, so the brightness only ever moves one way during a switch
+    cold: [1.0, 0.22, 0.03], mid: [1.0, 0.58, 0.32], hot: [1.0, 0.86, 0.75],
+    halo: [1.0, 0.40, 0.14], streak: [1.0, 0.70, 0.45], glow: LOOK.glow, ev: LOOK.ev,
+    ca: 0, map: 0, ink: 0, scan: 0
+  };
+  const STYLES = [
+    { id: 'gargantua', name: 'Gargantua', note: 'amber, as filmed', accent: '#ff7a1a', v: {},
+      swatch: 'radial-gradient(circle, #000 0 30%, #ffe2b0 36%, #ff7a1a 52%, #4a1800 70%)' },
+    { id: 'glacier', name: 'Glacier', note: 'ice-blue plasma', accent: '#62c6ff',
+      v: { pal: 1, cold: [0.004, 0.04, 0.20], mid: [0.03, 0.26, 0.70], hot: [0.85, 0.96, 1.0],
+           halo: [0.05, 0.34, 0.85], streak: [0.55, 0.80, 1.0], glow: 1.7, ev: 0.3 },
+      swatch: 'radial-gradient(circle, #000 0 30%, #effaff 36%, #3aa0ff 52%, #04205a 70%)' },
+    { id: 'doppler', name: 'Doppler', note: 'blue coming, red going', accent: '#8ea2ff',
+      v: { pal: 1, doppler: 0.6, gk: 4, cold: [1.0, 0.06, 0.02], mid: [1.0, 0.80, 0.62], hot: [0.18, 0.40, 1.0],
+           halo: [0.70, 0.55, 1.0], streak: [0.80, 0.80, 1.0], ev: -0.25 },
+      swatch: 'radial-gradient(circle, #000 0 30%, transparent 31%), conic-gradient(from 200deg, #8aa8ff, #fff 25%, #ff8a4a 50%, #c0200a 75%, #8aa8ff)' },
+    { id: 'neon', name: 'Neon', note: 'synthwave', accent: '#ff4fb4',
+      v: { pal: 1, gk: 3.5, cold: [0.30, 0.02, 1.0], mid: [1.0, 0.05, 0.55], hot: [0.05, 0.90, 1.0],
+           halo: [1.0, 0.12, 0.75], streak: [0.30, 0.85, 1.0], glow: 1.4, ev: -0.1, ca: 0.35, scan: 0.7 },
+      swatch: 'radial-gradient(circle, #000 0 30%, #a8fdff 36%, #ff2a9a 54%, #4b0bc4 72%)' },
+    { id: 'thermal', name: 'Thermal', note: 'through a heat camera', accent: '#ffd21a',
+      v: { halo: [1, 1, 1], streak: [1, 1, 1], map: 1 },
+      swatch: 'radial-gradient(circle, #000 0 30%, transparent 31%), conic-gradient(#1a0a50, #0057db, #00c7bd, #61e633, #ffd61a, #ff4d0f, #fff, #1a0a50)' },
+    { id: 'ink', name: 'Ink', note: 'a living impact frame', accent: '#ff8a3a', v: { ink: 1 },
+      swatch: 'radial-gradient(circle, #000 0 30%, #f4ede6 34% 46%, #ff8a3a 48% 66%, #0a0807 68%)' }
+  ];
+  const copy = (o) => JSON.parse(JSON.stringify(o));
+  const styleOf = (s) => Object.assign(copy(BASE), copy(s.v));
+  let chosen = Math.max(0, STYLES.findIndex((s) => s.id === params.get('style')));
+  let goal = styleOf(STYLES[chosen]);
+  const look = copy(BASE);          // what is on screen: the intro always looks like BASE
+  let styled = false;               // has the landed black hole taken its style yet?
+
+  // move every number of the look a step towards the goal; snap when it is close
+  function glide(dt) {
+    const k = 1 - Math.exp(-dt * 7);
+    let far = 0;
+    for (const key in goal) {
+      const g = goal[key];
+      if (Array.isArray(g)) {
+        for (let i = 0; i < g.length; i++) {
+          const d = g[i] - look[key][i];
+          look[key][i] += d * k;
+          far = Math.max(far, Math.abs(d));
+        }
+      } else {
+        const d = g - look[key];
+        look[key] += d * k;
+        far = Math.max(far, Math.abs(d) / (key === 'temp' ? 1000 : 1));
+      }
+    }
+    if (far < 0.002) Object.assign(look, copy(goal));
+  }
 
   /* ---------- Render targets ---------- */
   let scene = [], down = [], up = [];
@@ -990,8 +1127,13 @@ void main(){
     gl.uniformMatrix3fv(U.uCam, false, [r[0], r[1], r[2], u[0], u[1], u[2], f[0], f[1], f[2]]);
     gl.uniform1f(U.uTanHalf, tanHalf);
     gl.uniform1f(U.uTime, simTime);
-    gl.uniform1f(U.uDoppler, LOOK.doppler);
-    gl.uniform1f(U.uTemp, LOOK.temp * (1 + 0.1 * Math.exp(-tau * 5)));    // born hotter, cools to amber
+    gl.uniform1f(U.uDoppler, look.doppler);
+    gl.uniform1f(U.uTemp, look.temp * (1 + 0.1 * Math.exp(-tau * 5)));    // born hotter, cools to amber
+    gl.uniform1f(U.uGk, look.gk);
+    gl.uniform1f(U.uPal, look.pal);
+    gl.uniform3fv(U.uCold, look.cold);
+    gl.uniform3fv(U.uMid, look.mid);
+    gl.uniform3fv(U.uHot, look.hot);
     gl.uniform1f(U.uStep, LOOK.step);
     gl.uniform1i(U.uMaxSteps, LOOK.maxSteps);
     gl.uniform1f(U.uPix, 2 * tanHalf / fr.den);
@@ -1042,6 +1184,13 @@ void main(){
     if (boom >= 0 && !exploded) onDetonate();
     if (boom >= CUT.land && !landed) onLand();
 
+    // the style: taken in one go at the landing (it is part of the cut), glided after that
+    if (landed && !styled) {
+      styled = true;
+      Object.assign(look, copy(goal));
+      root.style.setProperty('--accent', STYLES[chosen].accent);
+    } else if (styled) glide(dt);
+
     const p = Math.round(prog * 1000) / 1000;
     if (p !== lastP) { root.style.setProperty('--p', p); lastP = p; }
 
@@ -1067,7 +1216,8 @@ void main(){
     let cut = 0, kind = 0, at = t;
     if (boom >= CUT.land) {
       const n = Math.floor((boom - CUT.land) / TWOS);
-      kind = 3; at = n < CUT.twos ? CUT.land + n * TWOS : boom;
+      // the living drawing moves on twos for as long as it is on screen
+      kind = 3; at = n < CUT.twos || goal.ink > 0.5 ? CUT.land + n * TWOS : boom;
     } else if (boom >= CUT.reveal[0]) {
       kind = 3; at = CUT.land; cut = 4 + beat(CUT.reveal, boom);
     } else if (boom >= CUT.fire) {
@@ -1147,9 +1297,15 @@ void main(){
     bindTex(2, glowTex.tex, U.uGlowTex);
     gl.uniform2f(U.uRes, canvas.width, canvas.height);
     gl.uniform2f(U.uGlowTexel, 1 / glowTex.w, 1 / glowTex.h);
-    gl.uniform1f(U.uBloomAmt, LOOK.glow * 0.5 / chain(down.length));
-    gl.uniform1f(U.uGlowAmt, LOOK.glow / chain(up.length ? down.length - gi : 1));
-    gl.uniform1f(U.uExposure, Math.pow(2, LOOK.ev));
+    gl.uniform1f(U.uBloomAmt, look.glow * 0.5 / chain(down.length));
+    gl.uniform1f(U.uGlowAmt, look.glow / chain(up.length ? down.length - gi : 1));
+    gl.uniform1f(U.uExposure, Math.pow(2, look.ev));
+    gl.uniform3fv(U.uHalo, look.halo);
+    gl.uniform3fv(U.uStreak, look.streak);
+    gl.uniform1f(U.uCA, look.ca);
+    gl.uniform1f(U.uMap, look.map);
+    gl.uniform1f(U.uInk, look.ink);
+    gl.uniform1f(U.uScan, look.scan);
     gl.uniform1f(U.uSeed, reduceMotion ? 0 : (frameNo % 64) * 7.31);
     gl.uniform1f(U.uFade, Math.min(1, Math.max(0, t / 1.2)));
     gl.uniform1i(U.uCut, cut);
@@ -1186,5 +1342,60 @@ void main(){
       }
     }
   }
+
+  /* ---------- The style picker: a row of swatches that arrives after the nav ---------- */
+  const picker = document.createElement('div');
+  picker.className = 'styles';
+  picker.setAttribute('role', 'radiogroup');
+  picker.setAttribute('aria-label', 'Style of the black hole');
+  const label = document.createElement('p');
+  label.className = 'styles__label';
+  label.setAttribute('aria-hidden', 'true');
+  const labelName = document.createElement('b');
+  const labelNote = document.createElement('span');
+  label.append(labelName, labelNote);
+  const row = document.createElement('div');
+  row.className = 'styles__row';
+  const preview = (i) => {
+    labelName.textContent = STYLES[i].name;
+    labelNote.textContent = STYLES[i].note;
+  };
+  function choose(i) {
+    chosen = i;
+    goal = styleOf(STYLES[i]);
+    if (styled) root.style.setProperty('--accent', STYLES[i].accent);
+    buttons.forEach((b, j) => {
+      b.setAttribute('aria-checked', String(j === i));
+      b.tabIndex = j === i ? 0 : -1;
+    });
+    preview(i);
+  }
+  const buttons = STYLES.map((s, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'styles__swatch';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-label', s.name + ': ' + s.note);
+    b.title = s.name;
+    b.style.setProperty('--sw', s.swatch);
+    b.style.setProperty('--ac', s.accent);
+    b.addEventListener('click', () => choose(i));
+    b.addEventListener('pointerenter', () => preview(i));
+    b.addEventListener('pointerleave', () => preview(chosen));
+    row.appendChild(b);
+    return b;
+  });
+  picker.addEventListener('keydown', (e) => {
+    const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const i = (chosen + d + STYLES.length) % STYLES.length;
+    choose(i);
+    buttons[i].focus();
+  });
+  picker.append(label, row);
+  document.querySelector('.stage').appendChild(picker);
+  choose(chosen);
+
   raf = requestAnimationFrame(frame);
 })();

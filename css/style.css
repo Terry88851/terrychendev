@@ -252,6 +252,87 @@ main {
   }
 }
 
+/* ---------- Style picker (built by blackhole.js, arrives after the nav) ----------
+   Phones: centred under the name. Wide screens: lower right, level with the name. */
+
+.styles {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 4.5vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  visibility: hidden;
+}
+
+.is-landed .styles {
+  visibility: visible;
+  animation: fade-in 0.6s ease 0.6s both;
+}
+
+@media (min-aspect-ratio: 5/4) {
+  .styles {
+    left: auto;
+    right: clamp(16px, 4vw, 48px);
+    bottom: 10vh;
+    align-items: flex-end;
+  }
+}
+
+.styles__label {
+  margin: 0;
+  display: flex;
+  gap: 0.9em;
+  font-size: 0.66rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.styles__label b {
+  font-weight: 600;
+  color: var(--accent);
+  transition: color 0.4s;
+}
+
+.styles__row {
+  display: flex;
+  gap: 12px;
+}
+
+.styles__swatch {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--sw);
+  box-shadow: 0 0 0 1px rgba(244, 237, 230, 0.2);
+  cursor: pointer;
+  transition: transform 0.2s var(--ease-out), box-shadow 0.2s;
+}
+
+.styles__swatch:hover {
+  transform: scale(1.12);
+}
+
+.styles__swatch[aria-checked="true"] {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 2px #000, 0 0 0 3.5px var(--ac);
+}
+
+.styles__swatch:focus-visible {
+  outline: 1px solid var(--text);
+  outline-offset: 5px;
+}
+
+.no-webgl .styles {
+  display: none;
+}
+
 /* ---------- Keyframes ---------- */
 
 @keyframes fade-in {
@@ -306,6 +387,7 @@ main {
 @media (prefers-reduced-motion: reduce) {
   .is-landed .hero__name,
   .is-landed .nav,
+  .is-landed .styles,
   .scroll-hint,
   .skip {
     animation: none;

@@ -23,6 +23,12 @@ there, with the owner's name. Everything is WebGL2 in one file, with no librarie
 - `.github/workflows/static.yml` publishes the repository with GitHub Pages on every
   push to the working branch. **A push is a deploy.**
 
+Added later, at the owner's request: once the black hole has landed, a row of swatches
+restyles it (Gargantua, Glacier, Doppler, Neon, Thermal, Ink). None of it touches the
+intro or the cut: the style is taken at the landing frame and glides after that. Ink
+draws the landed black hole in the inks of the impact frames, live and on twos, so it is
+this technique used as a permanent look; it was measured for flashes like the cut.
+
 ## What the owner asked for
 
 In their words, in order:
@@ -59,6 +65,7 @@ All in `js/blackhole.js`. Line numbers drift; search for the names.
 | wind-up | the `INTRO` shader: `streaks()`, the collapsing front (`front`, `alive`, `ember`), `fireball()`; uniforms `uProg` (scroll), `uCharge` (implosion), `uBlast` |
 | frozen frames | `?boom=S` (seconds after the hit: any picture of the cut), `?charge=0..1` (implosion), `?prog=0..1` (scroll), `?still=S` (the idle page), `?ldr` (8-bit targets) |
 | title and navigation | `css/style.css`: `.is-landed .hero__name { animation: slam ... }`, `@keyframes slam`, `@keyframes drop`, the `prefers-reduced-motion` block |
+| styles of the landed black hole | `STYLES`, `BASE`, `look`, `goal`, `glide()`, the picker at the end of the file (`.styles` in the CSS); uniforms `uGk`, `uPal`, `uCold`, `uMid`, `uHot` (trace) and `uHalo`, `uStreak`, `uCA`, `uMap`, `uInk`, `uScan` (last pass: `thermal()`, `inked()`); `?style=<id>` |
 
 The page's own accent is `--accent: #ff7a1a`; the drawings print it as `ACCENT`
 (`#ff8a3a`), see "Saturated red" in `safety-and-checks.md`.
@@ -278,8 +285,8 @@ git apply .claude/skills/impact-frames/references/calmer-windup.patch
 ```
 
 The patch was made against the build described in "Measured" and gives exactly the
-file that was measured. If it no longer applies, make the three changes by hand and
-measure again. When it is built in for good, give the hold a frozen-frame parameter as
+intro that was measured (it still applied after the styles were added). If it no longer
+applies, make the three changes by hand and measure again. When it is built in for good, give the hold a frozen-frame parameter as
 well (`?charge=` stops at the end of the collapse).
 
 **2. The tremble near the end of the scroll.** A visitor who stops between 70% and 98%
