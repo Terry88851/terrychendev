@@ -37,6 +37,11 @@
  *   7. Styles      — once it has landed, a picker restyles it (STYLES below):
  *      Gargantua (as filmed), Glacier, Doppler, Neon, Thermal and Ink. The
  *      intro always plays in amber; a switch glides, it never cuts.
+ *   8. Explore     — a secret: up up down down left right left right A B
+ *      (on a touch screen, swipe those and tap twice) fades the page away
+ *      and hands over the black hole. Drag to turn it, scroll or pinch to
+ *      zoom; a panel sets the colour (any colour), the threads, the loose
+ *      strands, glow, brightness, Doppler and spin. Esc goes back.
  *
  * Everything after the trigger runs on a story clock that advances by at
  * most one film frame (1/24 s) per rendered frame, and every impact frame is
@@ -54,6 +59,7 @@
  *   ?style=ink     land in that style (works live too): gargantua, glacier,
  *                  doppler, neon, thermal, ink
  *   ?ldr           force the 8-bit render-target path (works live too)
+ *   ?explore       open explore mode once it has landed (works live too)
  */
 (() => {
   'use strict';
@@ -318,6 +324,7 @@ uniform vec3 uCold;      // the ramp: cool gas ...
 uniform vec3 uMid;       // ... warm gas ...
 uniform vec3 uHot;       // ... the hottest
 uniform float uStrands;  // 0..1 the gas combed out into threads (see threads(); 0 until after the landing)
+uniform float uLoose;    // 0..1 the loose strands off the disk (see wisps(); 0 until after the landing)
 uniform float uStep;
 uniform int uMaxSteps;
 uniform float uPix;
@@ -557,7 +564,7 @@ vec3 wisps(vec3 p, vec3 rd, float foot, float side){
   float g = shift(p, rd, r), g2 = g * g;
   float x = RIN / r;
   float flux = x * x * x * (1.0 - sqrt(x)) / 0.05665;
-  return gasTint(uTemp * pow(flux, 0.25), flux, g, 1.2) * pow(flux, 0.45) * g2 * g2 * s * uStrands;
+  return gasTint(uTemp * pow(flux, 0.25), flux, g, 1.2) * pow(flux, 0.45) * g2 * g2 * s * uLoose;
 }
 
 // How much radius one pixel spans where a ray (sent out along rd, now heading dn after a
@@ -597,7 +604,7 @@ vec3 trace(vec3 ro, vec3 rd){
     // within this step) wait until the disk has been laid
     vec3 late = vec3(0.0);
     float fd = x.y * xn.y < 0.0 ? x.y / (x.y - xn.y) : 2.0;
-    if (uStrands > 0.0) {
+    if (uLoose > 0.0) {
       for (float sd = -1.0; sd < 2.0; sd += 2.0) {
         float hy = sd * WISP;
         if ((x.y - hy) * (xn.y - hy) < 0.0) {
@@ -994,7 +1001,7 @@ void main(){
        glow, ev         bloom amount, exposure in stops
        ca               lens fringes at rest
        map, ink, scan   heat camera, living drawing (moves on twos), scanlines
-       strands          how much of the gas is combed out into threads
+       strands, loose   how much of the gas is combed out into threads; the loose strands
      ?style=<id> lands in that style (also in frozen frames: ?boom=9&style=glacier). */
   const BASE = {
     temp: LOOK.temp, doppler: LOOK.doppler, gk: 1, pal: 0,
@@ -1002,7 +1009,7 @@ void main(){
     // from the same colours, so the brightness only ever moves one way during a switch
     cold: [1.0, 0.22, 0.03], mid: [1.0, 0.58, 0.32], hot: [1.0, 0.86, 0.75],
     halo: [1.0, 0.40, 0.14], streak: [1.0, 0.70, 0.45], glow: LOOK.glow, ev: LOOK.ev,
-    ca: 0, map: 0, ink: 0, scan: 0, strands: 1
+    ca: 0, map: 0, ink: 0, scan: 0, strands: 1, loose: 1
   };
   const STYLES = [
     { id: 'gargantua', name: 'Gargantua', note: 'amber, as filmed', accent: '#ff7a1a', v: {},
@@ -1028,9 +1035,44 @@ void main(){
   const copy = (o) => JSON.parse(JSON.stringify(o));
   const styleOf = (s) => Object.assign(copy(BASE), copy(s.v));
   let chosen = Math.max(0, STYLES.findIndex((s) => s.id === params.get('style')));
-  let goal = styleOf(STYLES[chosen]);
   const look = copy(BASE);          // what is on screen: the intro always looks like BASE
   let styled = false;               // has the landed black hole taken its style yet?
+
+  /* The settings of explore mode (see the end of the file) sit on top of the style, so a
+     new style keeps them: switches for the threads and the loose strands, and factors on
+     the glow, the exposure (in stops), the Doppler shift and the speed of the gas. */
+  const TWEAK = { strands: true, loose: true, glow: 1, ev: 0, doppler: 1, spin: 1, orbit: false };
+  let tweak = copy(TWEAK);
+  let custom = null;                // '#rrggbb' while the colour is the visitor's own
+
+  // A style of one colour, built the way Glacier is built from its blue: the ramp runs
+  // from a deep shade of it through the colour to near white, the halo and streak in it.
+  function colourStyle(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    let c = [n >> 16, (n >> 8) & 255, n & 255].map((v) => Math.pow(v / 255, 2.2));
+    const m = Math.max(...c);
+    c = m < 0.002 ? [1, 1, 1] : c.map((v) => v / m);
+    return Object.assign(copy(BASE), {
+      pal: 1,
+      cold: c.map((v) => 0.2 * Math.pow(v, 2.5)),
+      mid: c.map((v) => 0.7 * Math.pow(v, 1.6)),
+      hot: c.map((v) => 0.85 + 0.15 * v),
+      halo: c.map((v) => 0.85 * Math.pow(v, 1.3)),
+      streak: c.map((v) => 0.55 + 0.45 * v),
+      glow: 1.5, ev: 0.2
+    });
+  }
+  // what the look glides to: the style (or the visitor's colour) with the settings on top
+  function compose() {
+    const g = custom ? colourStyle(custom) : styleOf(STYLES[chosen]);
+    g.strands = tweak.strands ? 1 : 0;
+    g.loose = tweak.loose ? 1 : 0;
+    g.glow *= tweak.glow;
+    g.ev += tweak.ev;
+    g.doppler = Math.min(1, g.doppler * tweak.doppler);
+    return g;
+  }
+  let goal = compose();
 
   // move every number of the look a step towards the goal; snap when it is close
   function glide(dt) {
@@ -1131,10 +1173,32 @@ void main(){
   const target = { x: 0, y: 0 };
   const mouse = { x: 0, y: 0 };
   window.addEventListener('pointermove', (e) => {
-    if (e.pointerType !== 'mouse') return;
+    if (e.pointerType !== 'mouse' || exploring) return;
     target.x = (e.clientX / window.innerWidth) * 2 - 1;
     target.y = -((e.clientY / window.innerHeight) * 2 - 1);
   });
+
+  /* ---------- Explore mode: the camera (the way in and the panel are at the end) ----------
+     view is the visitor's camera; it eases towards its targets (t*) so a drag or a zoom
+     glides. ex runs 0..1 into explore mode and back, and blends the page's camera and
+     framing into the visitor's (see drawTrace). */
+  const VIEW = { pitchMax: 1.4, near: 7, far: 40 };
+  const view = { yaw: 0, pitch: 0, dist: HOME.dist, ty: 0, tp: 0, td: HOME.dist };
+  const pan = { x: 0, y: 0, tx: 0, ty: 0 };   // the hole's place on screen, in fractions of the frame
+  let exploring = false, exploreAsked = false, ex = 0;
+  const exEase = () => ex * ex * (3 - 2 * ex);
+  function moveView(dt) {
+    if (exploring && tweak.orbit) view.ty += dt * 0.12;
+    const k = reduceMotion || debug ? 1 : 1 - Math.exp(-dt * 12);
+    view.yaw += (view.ty - view.yaw) * k;
+    view.pitch += (view.tp - view.pitch) * k;
+    view.dist += (view.td - view.dist) * k;
+    pan.x += (pan.tx - pan.x) * k;
+    pan.y += (pan.ty - pan.y) * k;
+    const to = exploring ? 1 : 0;
+    ex = reduceMotion || debug ? to : ex + (to - ex) * (1 - Math.exp(-dt * 3.5));
+    if (Math.abs(ex - to) < 0.001) ex = to;
+  }
 
   /* ---------- Frame loop ---------- */
   const halton = (i, b) => {
@@ -1162,6 +1226,7 @@ void main(){
   let raf = 0;                     // the pending frame request
   let pendingResize = true;
   const prevCam = { yaw: 0, pitch: 0, dist: 0, roll: 0 };
+  const prevShift = { x: 0, y: 0 };
 
   if (reduceMotion) {
     story = 60;               // skip straight to the settled black hole
@@ -1214,6 +1279,15 @@ void main(){
       roll: HOME.roll + 0.2 * (1 - wide)
     };
   }
+  // The shift (in framing units) that puts the black hole where it goes in a w x h frame:
+  // the page's framing, or in explore mode the middle of whatever the panel leaves free.
+  function shiftOf(w, h, fr) {
+    const e = exEase();
+    return {
+      x: fr.x * (1 - e) + e * 2 * pan.x * w / fr.den,
+      y: fr.y * (1 - e) + e * 2 * pan.y * h / fr.den
+    };
+  }
 
   // Ray-trace the black hole into S for story time b (seconds after the detonation).
   // The camera is at its resting place from the first frame on: the arrival is sold by the
@@ -1223,15 +1297,32 @@ void main(){
     const tau = Math.max(0, b - CUT.land);
     const hit = Math.exp(-tau * 9) * Math.cos(tau * 14);    // 1 at the cut, one small rebound, then rest
     const fr = framing(S.w, S.h);
-    const cam = {
+    let cam = {
       yaw: HOME.yaw + orbitYaw + mouse.x * 0.25,
       pitch: Math.min(1.45, HOME.pitch + mouse.y * 0.05),
       dist: HOME.dist * (1 - 0.06 * hit),
       roll: fr.roll + 0.035 * hit
     };
+    // explore mode: from the page's camera to the visitor's, level, the black hole centred.
+    // The yaw goes the short way round, however far the visitor has spun it.
+    const e = exEase();
+    if (e > 0) {
+      let dy = view.yaw - cam.yaw;
+      dy -= Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
+      cam = {
+        yaw: cam.yaw + dy * e,
+        pitch: cam.pitch + (view.pitch - cam.pitch) * e,
+        dist: cam.dist + (view.dist - cam.dist) * e,
+        roll: cam.roll * (1 - e)
+      };
+    }
+    // the framing moves the picture too (explore mode slides it out from under the panel)
+    const sh = shiftOf(S.w, S.h, fr);
     const motion = Math.abs(cam.yaw - prevCam.yaw) + Math.abs(cam.pitch - prevCam.pitch) +
-      Math.abs(cam.roll - prevCam.roll) + Math.abs(cam.dist - prevCam.dist) / cam.dist;
+      Math.abs(cam.roll - prevCam.roll) + Math.abs(cam.dist - prevCam.dist) / cam.dist +
+      Math.abs(sh.x - prevShift.x) + Math.abs(sh.y - prevShift.y);
     Object.assign(prevCam, cam);
+    Object.assign(prevShift, sh);
 
     const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
     const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
@@ -1274,11 +1365,12 @@ void main(){
     // made of the picture at the landing, never have them
     const comb = Math.min(1, Math.max(0, (tau - 0.35) / 1.25));
     gl.uniform1f(U.uStrands, look.strands * comb * comb * (3 - 2 * comb));
+    gl.uniform1f(U.uLoose, look.loose * comb * comb * (3 - 2 * comb));
     gl.uniform1f(U.uStep, LOOK.step);
     gl.uniform1i(U.uMaxSteps, LOOK.maxSteps);
     gl.uniform1f(U.uPix, 2 * tanHalf / fr.den);
     gl.uniform1f(U.uBlend, blend);
-    gl.uniform2f(U.uShift, fr.x, fr.y);
+    gl.uniform2f(U.uShift, sh.x, sh.y);
     bindTex(0, H.tex, U.uHistory);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
@@ -1315,7 +1407,7 @@ void main(){
       flow += dt * pullSpeed(prog, charge);
       // the newborn disk spins fast, then settles
       const spin = boom >= CUT.land ? 1 + 4 * Math.exp(-(boom - CUT.land) * 3) : 1;
-      simTime += dt * (reduceMotion ? 0.4 : 2.6 * spin);
+      simTime += dt * (reduceMotion ? 0.4 : 2.6 * spin) * tweak.spin;
       if (!reduceMotion) orbitYaw += dt * 0.022;
       const k = 1 - Math.exp(-dt * (reduceMotion ? 0.6 : 2.0));
       mouse.x += (target.x + Math.sin(t * 0.13) * 0.25 - mouse.x) * k;
@@ -1323,12 +1415,14 @@ void main(){
     }
     if (boom >= 0 && !exploded) onDetonate();
     if (boom >= CUT.land && !landed) onLand();
+    if (exploreAsked && landed && boom >= CUT.land + 0.5) { exploreAsked = false; enterExplore(); }
+    moveView(dt);
 
     // the style: taken in one go at the landing (it is part of the cut), glided after that
     if (landed && !styled) {
       styled = true;
       Object.assign(look, copy(goal));
-      root.style.setProperty('--accent', STYLES[chosen].accent);
+      root.style.setProperty('--accent', accent());
     } else if (styled) glide(dt);
 
     const p = Math.round(prog * 1000) / 1000;
@@ -1449,7 +1543,8 @@ void main(){
     gl.uniform1f(U.uSeed, reduceMotion ? 0 : (frameNo % 64) * 7.31);
     gl.uniform1f(U.uFade, Math.min(1, Math.max(0, t / 1.2)));
     gl.uniform1i(U.uCut, cut);
-    gl.uniform2f(U.uFocus, fr.x * toP, fr.y * toP);
+    const holeAt = shiftOf(canvas.width, canvas.height, fr);
+    gl.uniform2f(U.uFocus, holeAt.x * toP, holeAt.y * toP);
     gl.uniform1f(U.uKick, tau >= 0 ? Math.exp(-tau * 6) : 0);
     // letterbox: 2.39:1 where the screen allows it, closing in during the implosion and
     // gone, in one cut, when the black hole lands
@@ -1497,18 +1592,23 @@ void main(){
   const row = document.createElement('div');
   row.className = 'styles__row';
   const preview = (i) => {
-    labelName.textContent = STYLES[i].name;
-    labelNote.textContent = STYLES[i].note;
+    labelName.textContent = i < 0 ? 'Your colour' : STYLES[i].name;
+    labelNote.textContent = i < 0 ? custom : STYLES[i].note;
   };
-  function choose(i) {
-    chosen = i;
-    goal = styleOf(STYLES[i]);
-    if (styled) root.style.setProperty('--accent', STYLES[i].accent);
-    buttons.forEach((b, j) => {
-      b.setAttribute('aria-checked', String(j === i));
-      b.tabIndex = j === i ? 0 : -1;
-    });
-    preview(i);
+  const accent = () => custom || STYLES[chosen].accent;
+  // a style (i >= 0) or the visitor's own colour (i = -1, hex): the picker under the name
+  // and the swatches in the explore panel show the same choice
+  function choose(i, hex) {
+    if (i >= 0) { chosen = i; custom = null; } else custom = hex;
+    goal = compose();
+    if (styled) root.style.setProperty('--accent', accent());
+    const on = custom ? -1 : chosen;
+    [buttons, panelSwatches].forEach((set) => set.forEach((b, j) => {
+      b.setAttribute('aria-checked', String(j === on));
+      b.tabIndex = j === (on < 0 ? chosen : on) ? 0 : -1;
+    }));
+    preview(on);
+    syncPanel();
   }
   const buttons = STYLES.map((s, i) => {
     const b = document.createElement('button');
@@ -1521,7 +1621,7 @@ void main(){
     b.style.setProperty('--ac', s.accent);
     b.addEventListener('click', () => choose(i));
     b.addEventListener('pointerenter', () => preview(i));
-    b.addEventListener('pointerleave', () => preview(chosen));
+    b.addEventListener('pointerleave', () => preview(custom ? -1 : chosen));
     row.appendChild(b);
     return b;
   });
@@ -1535,6 +1635,292 @@ void main(){
   });
   picker.append(label, row);
   document.querySelector('.stage').appendChild(picker);
+
+  /* ---------- Explore mode: the way in, and the panel ----------
+     Up up down down left right left right A B (or B A; on a touch screen, swipe the eight
+     arrows and tap twice) hides the page and hands the black hole over: drag to turn it,
+     wheel or pinch to zoom, arrow keys and + - as well, a double click puts the camera
+     back. A panel sets the colour, the threads and the gas; H hides it, Esc leaves.
+     Typed before the landing, the code skips the intro and opens once it has landed. */
+  const CODE = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight'];
+  const ENDS = ['a b', 'b a', 'tap tap'];
+  let heard = [];
+  function hear(token) {
+    heard = heard.concat(token).slice(-10);
+    if (heard.length === 10 && heard.slice(0, 8).join() === CODE.join() && ENDS.includes(heard.slice(8).join(' '))) {
+      heard = [];
+      if (landed) enterExplore();
+      else { exploreAsked = true; trigger(); }
+    }
+  }
+
+  const el = (tag, cls, attrs) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    for (const k in attrs || {}) n.setAttribute(k, attrs[k]);
+    return n;
+  };
+  const shell = el('div', 'explore');            // the surface that takes the drags
+  shell.hidden = true;
+  const panel = el('section', 'explore__panel', { 'aria-label': 'Black hole settings', tabindex: '-1' });
+  const head = el('div', 'explore__head');
+  const title = el('h2', 'explore__title');
+  title.textContent = 'Black hole';
+  const hideBtn = el('button', 'explore__icon', { type: 'button', 'aria-label': 'Hide the settings (H)', title: 'Hide (H)' });
+  hideBtn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg>';
+  const closeBtn = el('button', 'explore__icon', { type: 'button', 'aria-label': 'Back to the page (Esc)', title: 'Back to the page (Esc)' });
+  closeBtn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  head.append(title, hideBtn, closeBtn);
+
+  // colour: the six styles, and a well for the visitor's own
+  const colours = el('div', 'explore__colours', { role: 'radiogroup', 'aria-label': 'Colour' });
+  const panelSwatches = STYLES.map((st, i) => {
+    const b = el('button', 'styles__swatch', { type: 'button', role: 'radio', 'aria-label': st.name + ': ' + st.note, title: st.name });
+    b.style.setProperty('--sw', st.swatch);
+    b.style.setProperty('--ac', st.accent);
+    b.addEventListener('click', () => choose(i));
+    colours.appendChild(b);
+    return b;
+  });
+  colours.addEventListener('keydown', (e) => {
+    const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const i = (chosen + d + STYLES.length) % STYLES.length;
+    choose(i);
+    panelSwatches[i].focus();
+  });
+  const well = el('label', 'explore__well', { title: 'Your own colour' });
+  const wellInput = el('input', '', { type: 'color', 'aria-label': 'Your own colour' });
+  wellInput.addEventListener('input', () => choose(-1, wellInput.value));
+  well.appendChild(wellInput);
+  colours.appendChild(well);
+  const colourRow = el('div', 'explore__row explore__row--colour');
+  const colourName = el('span');
+  colourName.textContent = 'Colour';
+  colourRow.append(colourName, colours);
+
+  const syncs = [];
+  function toggle(name, key) {
+    const row = el('label', 'explore__row explore__switch');
+    const t = el('span');
+    t.textContent = name;
+    const i = el('input', '', { type: 'checkbox', role: 'switch' });
+    i.addEventListener('change', () => { tweak[key] = i.checked; goal = compose(); });
+    row.append(t, i);
+    syncs.push(() => { i.checked = tweak[key]; });
+    return row;
+  }
+  function slider(name, key, min, max, step, fmt) {
+    const row = el('label', 'explore__row explore__slider');
+    const t = el('span');
+    t.textContent = name;
+    const out = el('output', '', { 'aria-hidden': 'true' });
+    const i = el('input', '', { type: 'range', min, max, step });
+    const show = () => {
+      out.textContent = fmt(tweak[key]);
+      i.setAttribute('aria-valuetext', fmt(tweak[key]));
+    };
+    i.addEventListener('input', () => { tweak[key] = parseFloat(i.value); goal = compose(); show(); });
+    row.append(t, out, i);
+    syncs.push(() => { i.value = tweak[key]; show(); });
+    return row;
+  }
+  const pct = (v) => Math.round(v * 100) + '%';
+
+  const resetViewBtn = el('button', 'explore__button', { type: 'button' });
+  resetViewBtn.textContent = 'Reset view';
+  const resetAllBtn = el('button', 'explore__button', { type: 'button' });
+  resetAllBtn.textContent = 'Reset all';
+  const buttonsRow = el('div', 'explore__buttons');
+  buttonsRow.append(resetViewBtn, resetAllBtn);
+  const help = el('p', 'explore__help');
+  help.textContent = window.matchMedia('(pointer: coarse)').matches
+    ? 'Drag to turn it, pinch to zoom, double-tap to reset. \u00d7 takes you back.'
+    : 'Drag to turn it, scroll to zoom, double-click to reset. H hides this panel, Esc leaves.';
+
+  panel.append(head, colourRow,
+    toggle('Threads', 'strands'),
+    toggle('Loose strands', 'loose'),
+    slider('Glow', 'glow', 0, 2.5, 0.05, pct),
+    slider('Brightness', 'ev', -2, 2, 0.1, (v) => (v > 0.04 ? '+' : '') + v.toFixed(1)),
+    slider('Doppler', 'doppler', 0, 2, 0.05, pct),
+    slider('Spin', 'spin', 0, 3, 0.05, (v) => v.toFixed(1) + '\u00d7'),
+    toggle('Auto-orbit', 'orbit'),
+    buttonsRow, help);
+  const gear = el('button', 'explore__gear', { type: 'button', 'aria-label': 'Show the settings (H)', title: 'Settings (H)' });
+  gear.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>';
+  shell.append(panel, gear);
+  document.body.appendChild(shell);
+
+  function syncPanel() {
+    syncs.forEach((f) => f());
+    wellInput.value = accent();
+    well.classList.toggle('is-on', !!custom);
+    if (custom) well.style.setProperty('--mine', custom);
+  }
+  function showPanel(on) {
+    const back = !on && panel.contains(document.activeElement);
+    panel.hidden = !on;
+    gear.hidden = on;
+    shell.classList.toggle('has-panel', on);
+    if (back) gear.focus({ preventScroll: true });
+    aim();
+    wake();
+  }
+  // move the black hole out from under the panel: into the space beside it, or above it on
+  // a phone, where the panel is a sheet along the bottom
+  function aim() {
+    pan.tx = pan.ty = 0;
+    if (!exploring || panel.hidden) return;
+    const r = panel.getBoundingClientRect(), w = window.innerWidth, h = window.innerHeight;
+    if (r.top > h * 0.3) pan.ty = (h - r.top) / (2 * h);
+    else if (r.left > w * 0.3) pan.tx = -(w - r.left) / (2 * w);
+  }
+  window.addEventListener('resize', aim);
+
+  function enterExplore() {
+    if (exploring) return;
+    exploring = true;
+    // start from where the page's camera is, so nothing jumps
+    view.yaw = view.ty = HOME.yaw + orbitYaw + mouse.x * 0.25;
+    view.pitch = view.tp = Math.min(VIEW.pitchMax, HOME.pitch + mouse.y * 0.05);
+    view.dist = view.td = HOME.dist;
+    root.classList.remove('is-returned');
+    root.classList.add('is-explore');
+    shell.hidden = false;
+    showPanel(true);
+    panel.focus({ preventScroll: true });
+  }
+  function leaveExplore() {
+    if (!exploring) return;
+    exploring = false;
+    pointers.clear();
+    shell.classList.remove('is-dragging');
+    if (shell.contains(document.activeElement)) document.activeElement.blur();
+    shell.hidden = true;
+    root.classList.remove('is-explore');
+    root.classList.add('is-returned');
+  }
+  const clampPitch = (p) => Math.max(-VIEW.pitchMax, Math.min(VIEW.pitchMax, p));
+  const zoomBy = (f) => { view.td = Math.max(VIEW.near, Math.min(VIEW.far, view.td * f)); };
+  function resetView() {
+    const home = HOME.yaw + orbitYaw;
+    view.ty += home - view.ty - Math.round((home - view.ty) / (2 * Math.PI)) * 2 * Math.PI;
+    view.tp = HOME.pitch;
+    view.td = HOME.dist;
+  }
+  hideBtn.addEventListener('click', () => showPanel(false));
+  gear.addEventListener('click', () => { showPanel(true); panel.focus({ preventScroll: true }); });
+  closeBtn.addEventListener('click', leaveExplore);
+  resetViewBtn.addEventListener('click', resetView);
+  resetAllBtn.addEventListener('click', () => { tweak = copy(TWEAK); choose(0); resetView(); });
+
+  // drag to turn, wheel or pinch to zoom; only on the open surface, not on the panel
+  const pointers = new Map();
+  let pinch = 0;
+  const spread = () => {
+    const [a, b] = [...pointers.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  shell.addEventListener('pointerdown', (e) => {
+    if (e.target !== shell) return;
+    shell.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    pinch = pointers.size === 2 ? spread() : 0;
+    shell.classList.add('is-dragging');
+  });
+  shell.addEventListener('pointermove', (e) => {
+    wake();
+    const p = pointers.get(e.pointerId);
+    if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (pointers.size === 1) {
+      const k = Math.PI / Math.min(window.innerWidth, window.innerHeight);   // across the short side: half a turn
+      view.ty += dx * k;
+      view.tp = clampPitch(view.tp + dy * k);
+    } else if (pointers.size === 2) {
+      const d = spread();
+      if (pinch > 0 && d > 0) zoomBy(pinch / d);
+      pinch = d;
+    }
+  });
+  let lastTap = { at: -1e9, x: 0, y: 0 }, tapFrom = null;
+  shell.addEventListener('pointerdown', (e) => {
+    if (e.target === shell) tapFrom = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+  });
+  const lift = (e) => {
+    if (e.type === 'pointerup' && e.pointerType !== 'mouse' && tapFrom && pointers.size === 1 &&
+        e.timeStamp - tapFrom.at < 300 && Math.hypot(e.clientX - tapFrom.x, e.clientY - tapFrom.y) < 12) {
+      if (e.timeStamp - lastTap.at < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+        resetView();
+        lastTap.at = -1e9;
+      } else lastTap = { at: e.timeStamp, x: e.clientX, y: e.clientY };
+    }
+    pointers.delete(e.pointerId);
+    pinch = pointers.size === 2 ? spread() : 0;
+    if (!pointers.size) shell.classList.remove('is-dragging');
+  };
+  shell.addEventListener('pointerup', lift);
+  shell.addEventListener('pointercancel', lift);
+  shell.addEventListener('wheel', (e) => {
+    if (e.target !== shell) return;
+    e.preventDefault();
+    zoomBy(Math.exp(e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)));
+  }, { passive: false });
+  shell.addEventListener('dblclick', (e) => { if (e.target === shell) resetView(); });
+
+  // with the panel hidden, the gear and the cursor get out of the way when nothing moves
+  let idle = 0;
+  function wake() {
+    shell.classList.remove('is-idle');
+    clearTimeout(idle);
+    idle = setTimeout(() => shell.classList.add('is-idle'), 2500);
+  }
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (!e.repeat) hear(k);
+    if (!exploring) return;
+    if (k === 'Escape') { leaveExplore(); return; }
+    if (k === 'h' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      showPanel(panel.hidden);
+      if (!panel.hidden) panel.focus({ preventScroll: true });
+      return;
+    }
+    const t = e.target;
+    if (t instanceof HTMLInputElement || (t instanceof HTMLElement && t.closest('[role=radiogroup]'))) return;
+    const turn = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[k];
+    if (turn) {
+      e.preventDefault();
+      view.ty += turn[0] * 0.15;
+      view.tp = clampPitch(view.tp + turn[1] * 0.1);
+    }
+    if (k === '+' || k === '=') zoomBy(1 / 1.15);
+    if (k === '-' || k === '_') zoomBy(1.15);
+  });
+  // the code on a touch screen: a swipe is an arrow, a short touch that stays put a tap.
+  // Timed by the events' own time stamps (when the finger moved, not when a busy page got
+  // round to it).
+  let touch0 = null;
+  window.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    touch0 = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, at: e.timeStamp } : null;
+  }, { passive: true });
+  window.addEventListener('touchend', (e) => {
+    if (!touch0 || exploring || e.touches.length) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touch0.x, dy = t.clientY - touch0.y, far = Math.hypot(dx, dy);
+    if (far > 40) hear(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'ArrowRight' : 'ArrowLeft') : (dy > 0 ? 'ArrowDown' : 'ArrowUp'));
+    else if (far < 12 && e.timeStamp - touch0.at < 350) hear('tap');
+    touch0 = null;
+  }, { passive: true });
+  window.addEventListener('touchcancel', () => { touch0 = null; }, { passive: true });
+  if (params.has('explore')) exploreAsked = true;
+
   choose(chosen);
 
   raf = requestAnimationFrame(frame);

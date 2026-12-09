@@ -333,10 +333,335 @@ main {
   display: none;
 }
 
+/* ---------- Explore mode (the secret code; built by blackhole.js) ----------
+   The page fades away and leaves the black hole: a surface over the canvas takes the
+   drags, with a glass settings panel in the top right (a sheet at the bottom on a phone). */
+
+.is-explore .nav,
+.is-explore .hero__content,
+.is-explore .styles {
+  visibility: hidden;
+  animation: fade-out 0.35s ease forwards;
+  transition: visibility 0s 0.35s;
+}
+
+.is-explore .stage::before {
+  opacity: 0;
+  transition: opacity 0.35s;
+}
+
+/* back from it: a plain fade, not the landing's slam again */
+.is-returned .hero__name,
+.is-returned .nav,
+.is-returned .styles {
+  animation: fade-in 0.45s ease both;
+}
+
+.is-returned .stage::before {
+  transition: opacity 0.45s;
+}
+
+.explore {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  color-scheme: dark;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: grab;
+  animation: fade-in 0.5s ease 0.15s both;
+}
+
+.explore[hidden],
+.explore [hidden] {
+  display: none;
+}
+
+.explore.is-dragging {
+  cursor: grabbing;
+}
+
+.explore.is-idle:not(.has-panel):not(.is-dragging) {
+  cursor: none;
+}
+
+.explore svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.explore__panel {
+  position: absolute;
+  top: clamp(12px, 3vw, 28px);
+  right: clamp(12px, 3vw, 28px);
+  width: 272px;
+  max-height: calc(100% - 2 * clamp(12px, 3vw, 28px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 16px 14px;
+  border: 1px solid rgba(244, 237, 230, 0.12);
+  border-radius: 14px;
+  background: rgba(10, 8, 7, 0.6);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  font-size: 0.8rem;
+  cursor: auto;
+}
+
+.explore__panel:focus {
+  outline: none;
+}
+
+.explore__head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -8px;
+}
+
+.explore__title {
+  margin: 0 auto 0 0;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--accent);
+  transition: color 0.4s;
+}
+
+.explore__icon,
+.explore__gear {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.2s, background-color 0.2s, opacity 0.4s;
+}
+
+.explore__icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.explore__icon:hover,
+.explore__icon:focus-visible,
+.explore__gear:hover,
+.explore__gear:focus-visible {
+  color: var(--text);
+  background-color: rgba(244, 237, 230, 0.1);
+}
+
+.explore__icon:focus-visible,
+.explore__gear:focus-visible,
+.explore__button:focus-visible,
+.explore__switch input:focus-visible {
+  outline: 1px solid var(--text);
+  outline-offset: 2px;
+}
+
+.explore__gear {
+  position: absolute;
+  top: clamp(12px, 3vw, 28px);
+  right: clamp(12px, 3vw, 28px);
+  width: 42px;
+  height: 42px;
+  border: 1px solid rgba(244, 237, 230, 0.14);
+  border-radius: 50%;
+  background-color: rgba(10, 8, 7, 0.55);
+}
+
+.explore__gear svg {
+  width: 20px;
+  height: 20px;
+}
+
+.explore.is-idle .explore__gear {
+  opacity: 0;
+}
+
+.explore__row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--muted);
+}
+
+.explore__colours {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0 2px 2px;
+}
+
+.explore__row--colour {
+  grid-template-columns: 1fr;
+}
+
+.explore__colours .styles__swatch,
+.explore__well {
+  width: 24px;
+  height: 24px;
+}
+
+/* the visitor's own colour: a colour wheel, with their colour in the middle once picked */
+.explore__well {
+  position: relative;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, var(--mine, transparent) 0 42%, transparent 46%),
+    conic-gradient(#ff5252, #ffd452, #63ff7a, #52d8ff, #6a52ff, #ff52d4, #ff5252);
+  box-shadow: 0 0 0 1px rgba(244, 237, 230, 0.2);
+  cursor: pointer;
+  transition: transform 0.2s var(--ease-out), box-shadow 0.2s;
+}
+
+.explore__well:hover,
+.explore__well.is-on {
+  transform: scale(1.12);
+}
+
+.explore__well.is-on {
+  box-shadow: 0 0 0 2px #000, 0 0 0 3.5px var(--accent);
+}
+
+.explore__well:focus-within {
+  outline: 1px solid var(--text);
+  outline-offset: 5px;
+}
+
+.explore__well input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.explore__switch {
+  cursor: pointer;
+}
+
+.explore__switch input {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  background: rgba(244, 237, 230, 0.18);
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.explore__switch input::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform 0.2s var(--ease-out), background-color 0.2s;
+}
+
+.explore__switch input:checked {
+  background: var(--accent);
+}
+
+.explore__switch input:checked::after {
+  transform: translateX(14px);
+  background: #0b0908;
+}
+
+.explore__slider output {
+  color: var(--text);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.explore__slider input {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.explore__buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.explore__button {
+  flex: 1;
+  padding: 8px 10px;
+  border: 1px solid rgba(244, 237, 230, 0.16);
+  border-radius: 8px;
+  color: var(--text);
+  background: rgba(244, 237, 230, 0.04);
+  font: inherit;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.explore__button:hover,
+.explore__button:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.explore__help {
+  margin: 0;
+  font-size: 0.68rem;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+@media (max-width: 520px) {
+  .explore__panel {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    max-height: 50%;
+    gap: 9px;
+  }
+}
+
 /* ---------- Keyframes ---------- */
 
 @keyframes fade-in {
   from { opacity: 0; }
+}
+
+@keyframes fade-out {
+  to { opacity: 0; }
 }
 
 @keyframes drip {
@@ -389,7 +714,18 @@ main {
   .is-landed .nav,
   .is-landed .styles,
   .scroll-hint,
-  .skip {
+  .skip,
+  .explore,
+  .is-returned .hero__name,
+  .is-returned .nav,
+  .is-returned .styles {
     animation: none;
+  }
+
+  .is-explore .nav,
+  .is-explore .hero__content,
+  .is-explore .styles {
+    animation: none;
+    transition: none;
   }
 }

@@ -73,6 +73,7 @@ All in `js/blackhole.js`. Line numbers drift; search for the names.
 | title and navigation | `css/style.css`: `.is-landed .hero__name { animation: slam ... }`, `@keyframes slam`, `@keyframes drop`, the `prefers-reduced-motion` block |
 | styles of the landed black hole | `STYLES`, `BASE`, `look`, `goal`, `glide()`, the picker at the end of the file (`.styles` in the CSS); uniforms `uGk`, `uPal`, `uCold`, `uMid`, `uHot` (trace) and `uHalo`, `uStreak`, `uCA`, `uMap`, `uInk`, `uScan` (last pass: `thermal()`, `inked()`); `?style=<id>` |
 | threads in the disc | `threads()`, `loose()`, `wisps()`, `footprint()` in the trace shader; uniform `uStrands` (0 until 0.35 s after the landing, then combs in over 1.25 s, in `drawTrace`); `strands` in `BASE` |
+| explore mode (the secret code) | camera: `VIEW`, `view`, `pan`, `ex`, `moveView()`, `shiftOf()`, the blend in `drawTrace`; settings: `TWEAK`, `tweak`, `custom`, `colourStyle()`, `compose()`; the code, the panel and the controls at the end of the file (`hear()`, `enterExplore()`, `leaveExplore()`, `aim()`); uniform `uLoose`; `.is-explore`, `.is-returned`, `.explore*` in the CSS; `?explore` |
 
 The page's own accent is `--accent: #ff7a1a`; the drawings print it as `ACCENT`
 (`#ff8a3a`), see "Saturated red" in `safety-and-checks.md`.
@@ -391,6 +392,49 @@ one 5 px cell on the top of the photon ring (3 flashes a second before the threa
 0.02% of the frame, and the worst field 0.2% / 0.4%. Ink, the busiest: worst spot 4 on
 0.14%, fields 1.0% / 1.9%. Nothing in blocks of a sixteenth of the width, nothing red,
 no whole-frame flash.
+
+## Explore mode
+
+The owner asked for a secret: "when I use the secret code up up down down left right
+left right ab I will gain access to the black hole and the ui will hide and i can look
+at the black hole it self", with the mouse to "click and drag" and settings "including
+color and wether have thread or no".
+
+- **The way in.** A key buffer (`hear()`) takes the last ten keys; the eight arrows and
+  then A B or B A open it. On a touch screen a swipe over 40 px is an arrow and a short
+  touch that stays put is a tap: eight swipes and two taps. Typed before the landing it
+  is a skip (`trigger()`), and explore mode opens 0.5 s after the landing, so the cut is
+  never cut short. Nothing about the intro changes.
+- **The page goes.** `.is-explore` fades the nav, the name and the picker out (0.35 s,
+  then `visibility: hidden` so nothing is focusable) and lays a surface over the canvas
+  that takes the drags. Back with Esc or the x button: `.is-returned` brings them back
+  with a plain fade, not the landing's slam and accent flash a second time.
+- **The camera.** `view` (yaw, pitch, distance) eases to targets set by a drag (half a
+  turn across the short side), the wheel or a pinch (distance 7 to 40), arrow keys and
+  + -, and a double click or double tap puts it back. `ex` runs 0 to 1 and blends the
+  page's camera into it: the yaw the short way round, the roll to level, the framing
+  from off-axis to centred. `pan` then moves the hole into the space the panel leaves
+  (`aim()`): left of it on a wide screen, above the sheet on a phone. With `ex` at 0 all
+  of this is exactly the page's camera, so the page and the cut are the same to the pixel.
+- **The settings** compose on top of the style (`compose()`): the six styles, or any
+  colour (`colourStyle()` builds a ramp from it: dark, the colour, near white), threads
+  and loose strands on or off (`uStrands`, `uLoose`), glow, brightness (EV), the share of
+  the Doppler shift, spin (it scales the gas clock), and auto-orbit. A change glides like
+  a style switch. The page's picker follows the panel and the other way round.
+
+**Measured** (SwiftShader, so behaviour and pictures, not frame rate): every frame of the
+intro on the virtual clock at 24 fps (82 frames from the idle singularity to 1.3 s after
+the landing), and frozen frames of every picture of the cut and the rest in Gargantua,
+Ink, Neon and Doppler, are the same to the pixel as before. The panel's controls, the
+code (both orders, before and after the landing), the swipes and taps, drag, wheel,
+pinch, keys, double click, H, Esc and x were driven in a browser. Touch events wait for a
+rendered frame, which on a software renderer takes seconds, so the touch code times a tap
+by the events' own time stamps (`e.timeStamp`), not by when the handler ran; a held touch
+is not a tap. Flashes with the gas at three times its speed, from H+0.85 (explore mode
+opens at H+0.95, the panel hidden at H+1.1) to H+6.0, 480 x 270: PASS, worst spot 4 a
+second on 0.08% of the frame, fields 0.5% / 1.1%. The same in the visitor's own pure red
+(#ff0000): PASS, worst spot 6 on 0.02%, fields 0.2% / 0.4%, no red flashes (the ramp runs
+the colour up to near white, so the moving parts are not saturated red).
 
 ## Working on it
 
