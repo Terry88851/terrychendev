@@ -220,35 +220,179 @@ main {
   animation: drop 0.45s var(--ease-out) 0.15s both;
 }
 
+/* The mark: the signature, traced from the hand-written original into a centre line,
+   smoothed, set in one bold weight with the free ends drawn to a point (a pen flick),
+   in gold. Only the word sits in the nav row; the y's long tail hangs below it, the way
+   a signature runs past the line it is written on. */
 .nav__mark {
-  font-weight: 600;
-  font-size: 0.95rem;
-  letter-spacing: 0.08em;
+  display: block;
+  line-height: 0;
+  margin-left: -6px;
+  filter: drop-shadow(0 0 10px rgba(242, 190, 84, 0.28)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6));
+  transition: filter 0.3s;
 }
 
-.nav__links {
+.nav__mark:hover,
+.nav__mark:focus-visible {
+  filter: drop-shadow(0 0 14px rgba(255, 210, 110, 0.55)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6));
+}
+
+.nav__mark:focus-visible {
+  outline: 1px solid rgba(244, 237, 230, 0.6);
+  outline-offset: 4px;
+}
+
+.nav__sig {
+  display: block;
+  height: 92px;
+  width: auto;
+  margin: -10px 0 -52px;   /* a 30 px row with the word centred in it; the tail hangs below */
+}
+
+/* The tabs: a hard-edged, slanted plate sits behind the chosen one. A switch stretches
+   it towards the new tab (the leading edge first, the trailing edge after) and it snaps
+   into place there. Q and E step through them (js/nav.js). */
+.nav__tabs {
   display: flex;
-  gap: clamp(14px, 3vw, 36px);
-  font-size: 0.78rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--muted);
+  align-items: center;
+  gap: 12px;
 }
 
-.nav__links a {
+.nav__track {
+  position: relative;
+  display: flex;
+  --bl: 50%;
+  --br: 50%;
+}
+
+.nav__tab {
+  position: relative;
+  z-index: 1;
+  padding: 10px clamp(10px, 1.3vw, 18px);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--muted);
   transition: color 0.2s;
 }
 
-.nav__links a:hover,
-.nav__links a:focus-visible {
-  color: var(--accent);
+/* hover: a faint plate of the same shape */
+.nav__tab::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3px 2px;
+  transform: skewX(-16deg);
+  background: rgba(244, 237, 230, 0.07);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.nav__tab:hover,
+.nav__tab:focus-visible,
+.nav__tab[aria-current] {
+  color: var(--text);
+}
+
+.nav__tab:hover::before,
+.nav__tab:focus-visible::before {
+  opacity: 1;
+}
+
+.nav__tab[aria-current]::before {
+  opacity: 0;
+}
+
+.nav__tab:focus-visible {
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: 6px;
+}
+
+.nav__bar {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: var(--bl);
+  right: var(--br);
+  transform: skewX(-16deg);
+  border-bottom: 2px solid var(--accent);
+  background: linear-gradient(to top, rgba(255, 122, 26, 0.3), rgba(255, 122, 26, 0.04));
+  background: linear-gradient(to top, color-mix(in srgb, var(--accent) 32%, transparent), color-mix(in srgb, var(--accent) 4%, transparent));
+  box-shadow: 0 6px 14px -8px var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: left 0.22s cubic-bezier(0.2, 0.9, 0.25, 1), right 0.22s cubic-bezier(0.2, 0.9, 0.25, 1), opacity 0.15s;
+}
+
+.nav__track.has-active .nav__bar {
+  opacity: 1;
+}
+
+/* leading edge first, the trailing edge catches up and snaps */
+.nav__track.go-right .nav__bar {
+  transition: right 0.16s cubic-bezier(0.2, 0.9, 0.25, 1), left 0.26s cubic-bezier(0.75, 0, 0.2, 1.15) 0.05s, opacity 0.15s;
+}
+
+.nav__track.go-left .nav__bar {
+  transition: left 0.16s cubic-bezier(0.2, 0.9, 0.25, 1), right 0.26s cubic-bezier(0.75, 0, 0.2, 1.15) 0.05s, opacity 0.15s;
+}
+
+.nav__track.is-snap .nav__bar {
+  transition: none;
+}
+
+.nav__key {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid rgba(244, 237, 230, 0.22);
+  border-radius: 4px;
+  font: 600 0.6rem/1 var(--font);
+  color: var(--faint);
+}
+
+@media (hover: none), (max-width: 760px) {
+  .nav__key {
+    display: none;
+  }
 }
 
 @media (max-width: 520px) {
-  .nav__links {
-    gap: 14px;
-    font-size: 0.66rem;
-    letter-spacing: 0.1em;
+  .nav {
+    padding: 18px 10px 18px 16px;
+  }
+
+  .nav__sig {
+    height: 56px;
+    margin: -5px 0 -27px;
+  }
+
+  .nav__tab {
+    padding: 8px 6px;
+    font-size: 0.6rem;
+    letter-spacing: 0.08em;
+  }
+}
+
+@media (max-width: 380px) {
+  .nav {
+    padding-left: 12px;
+    padding-right: 6px;
+  }
+
+  .nav__sig {
+    height: 50px;
+    margin: -3px 0 -23px;
+  }
+
+  .nav__tab {
+    padding: 8px 4px;
+    font-size: 0.56rem;
+    letter-spacing: 0.04em;
   }
 }
 
@@ -726,6 +870,12 @@ main {
   .is-explore .hero__content,
   .is-explore .styles {
     animation: none;
+    transition: none;
+  }
+
+  .nav__track .nav__bar,
+  .nav__track.go-right .nav__bar,
+  .nav__track.go-left .nav__bar {
     transition: none;
   }
 }
